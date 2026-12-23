@@ -1,4 +1,7 @@
 """Settings for learning, read from the environment (see .env.example)."""
+from urllib.parse import urlsplit
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +25,13 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "https://cloud.langfuse.com"
+
+    @field_validator("azure_openai_endpoint")
+    @classmethod
+    def _resource_url(cls, v: str) -> str:
+        """LangChain wants the bare resource URL; accept the portal's '.../openai/v1' form too."""
+        u = urlsplit(v.strip())
+        return f"{u.scheme}://{u.netloc}/" if u.scheme and u.netloc else v.strip()
 
 
 settings = Settings()
