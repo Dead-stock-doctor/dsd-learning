@@ -1,24 +1,49 @@
 # learning
 
-learning-service: nightly observer, critic, curator, curve.
+learning-service: the nightly loop that turns regret into lessons and posteriors. Schema `learning`.
 
 - **Owner:** C
-- **Port:** 8006
+- **Port:** 8006 (runs `alembic upgrade head` on container start)
+
+Consumes `dsd.outcome.recorded` (stored with its actions) and `dsd.day.closed` (runs the nightly job) as consumer
+group `learning`, skipping `event_id`s in `seen:learning` (`app/bus.py`, TODO: replace with dsd_common).
+The job is idempotent per `(sim_day, learning_on)`:
+
+1. **Observer** — simulator `POST /replay` once per arm; `regret = best − revenue` → `learning.batch_regret`.
+2. **Critic** — GPT-4o (`AZURE_OPENAI_CHAT_CRITIC`) on the 3 worst batches → ≤ 3 lessons. The situation is always
+   `sim.situation_text(batch, context)` (batch from inventory `GET /batches/{id}`, context from simulator
+   `GET /day/{day}/context`), never the model's. Falls back to a rule-based critic when Azure is not configured.
+3. **Curator** — similarity > 0.90 to an existing lesson → append evidence, else a new candidate.
+4. **Feedback** — each cited lesson: success if the batch's regret < the latest earlier regret in its category and bucket.
+5. **Posteriors** — per `ActionRecord` with a discount: `α += 5·sold`, `β += 5·(1 − sold)`, one `PUT /posteriors`.
+6. **Curve** — `learning.daily_regret`, written last, so a curve point means the night is complete.
+
+With learning off (`LEARNING_ENABLED=false` or `POST /mode`), only regret and the curve are stored.
 
 ## Endpoints
 
-- `GET /health`
-- `GET /curve`
-- `POST /mode`
-- `POST /nightly/{sim_day}`
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/health` | |
+| GET | `/curve` | `list[CurvePoint {sim_day, regret_on, regret_off}]` |
+| POST | `/mode` | `{learning}` |
+| POST | `/nightly/{sim_day}` | manual trigger → `NightlyResult {sim_day, status: done|skipped}` |
 
-Stub endpoints answer **501** `{"todo": "C"}`; request and response models come from `dsd_contracts.api` (see `docs/spec/03-http-apis.md`).
+C-internal (hidden from OpenAPI): `GET /mode`, `GET /nightly/{sim_day}` (summary), `GET /regret/{sim_day}`,
+`POST /events` (HTTP twin of the bus), `POST /admin/reset` (dev only).
+
+## Dev tools (until A's simulator and B's orchestrator exist)
+
+```bash
+cd services/learning
+uv run uvicorn devtools.fake_sim:app --port 8004    # replay + day context; run it on 8002 too for inventory
+uv run python devtools/fake_day.py --day 1 --seed 42 -v   # builds AgentTasks like B, asks pricing_agent, publishes to Redis
+```
 
 ## Run
 
 ```bash
-uv sync --all-packages            # from the repo root
 cd services/learning
-uv run pytest
-uv run uvicorn app.main:app --reload --port 8006
+DATABASE_URL=... REDIS_URL=... uv run pytest     # integration tests need the compose db and redis
+uv run alembic upgrade head && uv run uvicorn app.main:app --reload --port 8006
 ```
