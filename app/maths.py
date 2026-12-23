@@ -36,6 +36,18 @@ def posterior_deltas(outcomes: list[dict]) -> dict[str, tuple[float, float]]:
     return {k: (v[0], v[1]) for k, v in deltas.items()}
 
 
+def replay_best_deltas(items: list[tuple[str, str, float | None, float]]) -> dict[str, tuple[float, float]]:
+    """items: (category, bucket, arm used or None, arm to credit). The credited arm gets alpha += POSTERIOR_STEP;
+    the arm used, when it is another one, gets beta += POSTERIOR_STEP. Rewards follow replayed revenue, not
+    sell-through (which always favours deeper cuts)."""
+    deltas: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for category, bucket, used, credit in items:
+        deltas[posterior_key(category, bucket, credit)][0] += POSTERIOR_STEP
+        if used is not None and abs(used - credit) > 1e-9:
+            deltas[posterior_key(category, bucket, used)][1] += POSTERIOR_STEP
+    return {k: (v[0], v[1]) for k, v in deltas.items()}
+
+
 def apply_deltas(current: dict[str, Beta], deltas: dict[str, tuple[float, float]]) -> dict[str, Beta]:
     out = {}
     for k, (da, db) in deltas.items():

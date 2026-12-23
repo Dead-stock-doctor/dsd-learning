@@ -52,8 +52,11 @@ def test_nightly_lessons_posteriors_regret_then_idempotent(client, fakes):
     [lesson] = mem.lessons.values()
     assert lesson["situation"] == SITUATION and lesson["suggested_discount"] == 0.3
     assert lesson["status"] == "candidate" and lesson["evidence"].count("regret") == 3
-    assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10"}
-    assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 5 * 12 / 40)
+    # replay-best: 30% (best allowed: Rs 42 >= cost 38) is credited for all 3 batches; the arms used are not
+    assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10", "dairy:6-12:30"}
+    assert mem.posteriors["dairy:6-12:30"] == {"alpha": 16.0, "beta": 1.0}
+    assert mem.posteriors["dairy:6-12:0"] == {"alpha": 1.0, "beta": 11.0}
+    assert mem.posteriors["dairy:6-12:10"] == {"alpha": 1.0, "beta": 6.0}
     regret = client.get("/regret/1").json()
     assert regret[0]["best_arm"] == 0.3 and regret[0]["regret"] == pytest.approx(recovery(0.3) - 60 * 12)
     [point] = [A.CurvePoint.model_validate(p) for p in client.get("/curve").json()]
@@ -100,3 +103,14 @@ def test_simulator_failure_releases_claim(client, fakes, monkeypatch):
         client.post("/nightly/5")
     monkeypatch.setattr(simulator, "replay", real)
     assert client.post("/nightly/5").json()["status"] == "done"
+
+
+def test_sell_through_mode_keeps_the_briefs_update(client, fakes, monkeypatch):
+    from app.settings import settings
+    monkeypatch.setattr(settings, "posterior_update", "sell_through")
+    mem, _ = fakes
+    for i, arm in enumerate([0.0, 0.0, 0.1]):
+        post_outcome(client, outcome(1, f"D1-B{i}", arm))
+    close_day(client, 1)
+    assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10"}
+    assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 5 * 12 / 40)

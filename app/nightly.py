@@ -139,9 +139,42 @@ async def send_feedback(sim_day: int, outcomes: list[Outcome], regrets: dict[str
     return sent
 
 
-async def update_posteriors(outcomes: list[Outcome]) -> int:
-    deltas = maths.posterior_deltas([{"units_sold": o.units_sold, "units_wasted": o.units_wasted,
-                                      "actions": o.actions} for o in outcomes])
+def credit_arms(regrets: list[BatchRegret], allowed: dict[str, list[float]]) -> dict[str, float | None]:
+    """batch_id -> arm to credit: the best allowed replayed arm when it beat what was done. None: unknown
+    (inventory unreachable for a batch with regret), so no update. Missing: what was done was best."""
+    out: dict[str, float | None] = {}
+    for r in regrets:
+        if r.regret <= 0:
+            continue
+        arms = allowed.get(r.batch_id)
+        if arms is None:
+            out[r.batch_id] = None
+            continue
+        found = maths.best_allowed({float(a): v for a, v in r.recovery_by_arm.items()}, arms)
+        if found is not None and found[1] > r.actual:
+            out[r.batch_id] = found[0]
+    return out
+
+
+def replay_items(outcomes: list[Outcome], credit: dict[str, float | None]) -> list[tuple]:
+    """(category, bucket, arm used, arm to credit) per batch, at the bucket of its last shelf-price markdown."""
+    items = []
+    for o in outcomes:
+        shelf = [a for a in o.actions if a.get("agent") == "shelf_price" and maths.snap_arm(a.get("discount")) is not None]
+        used = maths.snap_arm(shelf[-1]["discount"]) if shelf else None
+        hours = shelf[-1]["hours_to_expiry"] if shelf else o.hours_to_expiry
+        arm = credit.get(o.batch_id, used)
+        if arm is not None:
+            items.append((o.category, expiry_bucket(hours), used, arm))
+    return items
+
+
+async def update_posteriors(outcomes: list[Outcome], credit: dict[str, float | None]) -> int:
+    if settings.posterior_update == "sell_through":
+        deltas = maths.posterior_deltas([{"units_sold": o.units_sold, "units_wasted": o.units_wasted,
+                                          "actions": o.actions} for o in outcomes])
+    else:
+        deltas = maths.replay_best_deltas(replay_items(outcomes, credit))
     current = await memory.get_posteriors(sorted(deltas))
     await memory.put_posteriors(maths.apply_deltas(current, deltas))
     return len(deltas)
@@ -176,7 +209,7 @@ async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret
     drafts, source = await critic.critique(batches, existing, run_id)
     return {"critic": source, "lessons": await curate(drafts, situations),
             "feedback": await send_feedback(sim_day, outcomes, by_id, learning_on),
-            "posterior_keys": await update_posteriors(outcomes)}
+            "posterior_keys": await update_posteriors(outcomes, credit_arms(regrets, allowed))}
 
 
 async def run(sim_day: int, learning_on: bool) -> A.NightlyResult:
