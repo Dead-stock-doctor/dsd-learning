@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     inventory_url: str = "http://inventory:8002"
     memory_url: str = "http://memory:8005"
     learning_enabled: bool = True
+    # The orchestrator's guardrails, same env names: lessons only suggest discounts they would allow.
+    max_cut: float = 0.5
+    below_cost_within_hours: float = 6.0
     bus_enabled: bool = True  # internal: tests switch the Redis consumer off
     azure_openai_endpoint: str = ""
     azure_openai_api_key: str = ""

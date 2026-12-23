@@ -37,3 +37,45 @@ async def test_critique_drops_drafts_for_unknown_batches():
     assert await critic.critique([], [], "r") == ([], "none")
     assert critic._clean([critic.LessonDraft(batch_id="X", advice="a", evidence="e", suggested_discount=0.3,
                                              category="c")], [{"batch_id": "B1"}]) == []
+
+
+# --- lessons suggest only discounts the orchestrator's guardrails allow ---
+
+def test_allowed_arms_respect_cost_until_near_expiry():
+    # milk: list 60, cost 38, floor 30. 10 h left: floor is cost 38 -> 30% (Rs 42) ok, 40% (Rs 36) blocked.
+    assert maths.allowed_arms(60, 38, 30, 10.0, 0.5, 6) == [0.0, 0.1, 0.2, 0.3]
+    # within 6 h below cost is allowed down to floor 30 (50% = Rs 30).
+    assert maths.allowed_arms(60, 38, 30, 6.0, 0.5, 6) == [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
+    assert maths.allowed_arms(60, 38, 30, 5.0, 0.3, 6) == [0.0, 0.1, 0.2, 0.3]  # max_cut caps it
+
+
+def regret_row(batch_id, actual, rec):
+    from app.db import BatchRegret
+    arm, best = maths.best_arm(rec)
+    return BatchRegret(learning_on=True, sim_day=1, batch_id=batch_id, category="dairy", bucket="6-12",
+                       actual=actual, best=best, best_arm=arm, regret=best - actual,
+                       recovery_by_arm={str(a): v for a, v in rec.items()})
+
+
+def test_candidates_use_best_allowed_arm():
+    from app.nightly import lesson_candidates
+    rec = {0.0: 700, 0.1: 918, 0.2: 980, 0.3: 1040, 0.4: 1080, 0.5: 1000}  # 40% is best but blocked
+    c = lesson_candidates([regret_row("B11", 918, rec)], {"B11": [0.0, 0.1, 0.2, 0.3]})
+    assert len(c) == 1 and c[0]["best_arm"] == 0.3 and c[0]["best"] == 1040 and c[0]["regret"] == 122
+    assert set(c[0]["recovery_by_arm"]) == {"0.0", "0.1", "0.2", "0.3"}
+
+
+def test_no_candidate_when_only_a_blocked_arm_beats_actual():
+    from app.nightly import lesson_candidates
+    rec = {0.0: 700, 0.1: 918, 0.2: 900, 0.3: 850, 0.4: 1080, 0.5: 1000}
+    assert lesson_candidates([regret_row("B11", 918, rec)], {"B11": [0.0, 0.1, 0.2, 0.3]}) == []
+    assert lesson_candidates([regret_row("B11", 800, rec)], {}) == []  # inventory unknown: no lesson
+
+
+def test_critic_drops_a_blocked_suggestion():
+    batches = [{"batch_id": "B11", "allowed_discounts": [0.0, 0.1, 0.2, 0.3]}]
+    drafts = [critic.LessonDraft(batch_id="B11", advice="When x, cut 40%", evidence="B11: 1080 vs 918",
+                                 suggested_discount=0.4, category="dairy"),
+              critic.LessonDraft(batch_id="B11", advice="When x, cut 30%", evidence="B11: 1040 vs 918",
+                                 suggested_discount=0.3, category="dairy")]
+    assert [d.suggested_discount for d in critic._clean(drafts, batches)] == [0.3]

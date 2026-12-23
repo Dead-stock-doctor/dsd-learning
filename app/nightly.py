@@ -11,6 +11,7 @@ from . import critic, maths
 from .clients import inventory, memory, simulator
 from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session
 from .embeddings import embed
+from .settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -62,9 +63,8 @@ async def observe(sim_day: int, outcomes: list[Outcome], learning_on: bool) -> l
     return rows
 
 
-async def situation_for(o: Outcome, ctx: DayContext) -> tuple[str, dict]:
+async def situation_for(o: Outcome, ctx: DayContext, rec: A.BatchRecord | None) -> tuple[str, dict]:
     """sim.situation_text for the batch as it was when acted on (hours from the first action)."""
-    rec = await inventory.batch(o.batch_id)
     if rec is not None:
         batch = Batch.model_validate(rec.model_dump(exclude={"status"}) | {"hours_to_expiry": o.hours_to_expiry})
         detail = batch.model_dump(mode="json")
@@ -72,6 +72,32 @@ async def situation_for(o: Outcome, ctx: DayContext) -> tuple[str, dict]:
         batch = Batch.model_construct(category=o.category, hours_to_expiry=o.hours_to_expiry)
         detail = {"batch_id": o.batch_id, "category": o.category, "hours_to_expiry": o.hours_to_expiry}
     return situation_text(batch, ctx), detail
+
+
+def allowed_for(o: Outcome, rec: A.BatchRecord) -> list[float]:
+    """The discounts the orchestrator's guardrails allow for this batch when it was acted on."""
+    return maths.allowed_arms(rec.list_price, rec.unit_cost, rec.floor_price, o.hours_to_expiry,
+                              settings.max_cut, settings.below_cost_within_hours)
+
+
+def lesson_candidates(regrets: list[BatchRegret], allowed: dict[str, list[float]]) -> list[dict]:
+    """Batches where an allowed discount beat what was done, biggest gain first (at most TOP_REGRET_BATCHES).
+
+    A lesson that suggests a discount the guardrails block can never be followed, so the critic only sees
+    the allowed arms: best_arm, best and regret are recomputed over them."""
+    out = []
+    for r in regrets:
+        arms = allowed.get(r.batch_id)
+        if not arms:
+            continue
+        rec = {float(a): v for a, v in r.recovery_by_arm.items()}
+        found = maths.best_allowed(rec, arms)
+        if found is None or found[1] - r.actual <= 0:
+            continue
+        out.append({"regret_row": r, "allowed_discounts": arms, "best_arm": found[0], "best": found[1],
+                    "regret": found[1] - r.actual,
+                    "recovery_by_arm": {str(a): v for a, v in rec.items() if a in arms}})
+    return sorted(out, key=lambda c: c["regret"], reverse=True)[:maths.TOP_REGRET_BATCHES]
 
 
 async def curate(drafts: list[critic.LessonDraft], situations: dict[str, str]) -> dict:
@@ -124,18 +150,24 @@ async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret
                 learning_on: bool) -> dict:
     by_id = {r.batch_id: r for r in regrets}
     o_by_id = {o.batch_id: o for o in outcomes}
-    top = [r for r in sorted(regrets, key=lambda r: r.regret, reverse=True)[:maths.TOP_REGRET_BATCHES] if r.regret > 0]
+    records, allowed = {}, {}
+    for r in regrets:
+        if r.regret > 0 and (rec := await inventory.batch(r.batch_id)) is not None:
+            records[r.batch_id], allowed[r.batch_id] = rec, allowed_for(o_by_id[r.batch_id], rec)
+    top = lesson_candidates(regrets, allowed)
     ctx = await simulator.day_context(sim_day) or DayContext.model_construct(
         sim_day=sim_day, hour=0, weather="unknown", event=None, is_payday=False)
     situations, batches = {}, []
-    for r in top:
+    for c in top:
+        r = c["regret_row"]
         o = o_by_id[r.batch_id]
-        situations[r.batch_id], detail = await situation_for(o, ctx)
+        situations[r.batch_id], detail = await situation_for(o, ctx, records[r.batch_id])
         batches.append({"batch_id": r.batch_id, "sim_day": sim_day, "situation": situations[r.batch_id],
                         "batch": detail, "context": ctx.model_dump(mode="json"), "category": r.category,
                         "bucket": r.bucket, "actions": o.actions, "units_sold": o.units_sold,
-                        "units_wasted": o.units_wasted, "actual": r.actual, "best": r.best, "best_arm": r.best_arm,
-                        "regret": r.regret, "recovery_by_arm": r.recovery_by_arm})
+                        "units_wasted": o.units_wasted, "actual": r.actual, "best": c["best"],
+                        "best_arm": c["best_arm"], "regret": c["regret"], "recovery_by_arm": c["recovery_by_arm"],
+                        "allowed_discounts": c["allowed_discounts"]})
     existing = []
     for cat in sorted({b["category"] for b in batches}):
         existing += [lv.model_dump(include={"situation", "advice", "suggested_discount", "category", "status"})
