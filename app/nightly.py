@@ -107,7 +107,8 @@ async def curate(drafts: list[critic.LessonDraft], situations: dict[str, str]) -
         vec = await embed(situation)
         near = await memory.nearest(vec, d.category)
         if near and near["similarity"] > maths.DEDUP_SIMILARITY:
-            await memory.add_evidence(near["lesson_id"], d.evidence)
+            # Same lesson from an earlier night (not one created tonight): memory puts a candidate on probation.
+            await memory.add_evidence(near["lesson_id"], d.evidence, corroborated=near["lesson_id"] not in created)
             merged.append(near["lesson_id"])
         else:
             body = A.LessonCreate(situation=situation, advice=d.advice, evidence=d.evidence,
