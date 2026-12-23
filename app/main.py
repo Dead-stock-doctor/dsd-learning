@@ -1,15 +1,21 @@
-"""learning (C, :8006): learning-service: nightly observer, critic, curator, curve. Stub: endpoints answer 501 until C builds them."""
+"""learning (C, :8006): nightly observer, critic, curator, curve. Milestone 1: valid empty responses."""
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
 from dsd_contracts import api as A
 
-SERVICE, OWNER = "learning", "C"
-app = FastAPI(title="learning", description="learning-service: nightly observer, critic, curator, curve")
+from .logging_setup import setup_logging
+from .settings import settings
+
+SERVICE = "learning"
+log = setup_logging(SERVICE, settings.log_level)
+app = FastAPI(title=SERVICE, description="learning-service: nightly observer, critic, curator, curve")
 
 
-def todo() -> JSONResponse:
-    return JSONResponse(status_code=501, content={"todo": OWNER})
+class State:
+    learning_on: bool = settings.learning_enabled
+
+
+state = State()
 
 
 @app.get("/health")
@@ -18,15 +24,16 @@ async def health() -> dict:
 
 
 @app.get("/curve", response_model=list[A.CurvePoint])
-async def curve():
-    return todo()
+async def curve() -> list[A.CurvePoint]:
+    return []
 
 
 @app.post("/mode", response_model=A.ModeIn)
-async def set_mode(body: A.ModeIn):
-    return todo()
+async def set_mode(body: A.ModeIn) -> A.ModeIn:
+    state.learning_on = body.learning
+    return A.ModeIn(learning=state.learning_on)
 
 
 @app.post("/nightly/{sim_day}", response_model=A.NightlyResult)
-async def nightly(sim_day: int):
-    return todo()
+async def nightly(sim_day: int) -> A.NightlyResult:
+    return A.NightlyResult(sim_day=sim_day, status="done")
