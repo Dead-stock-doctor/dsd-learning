@@ -107,3 +107,31 @@ async def test_curator_corroborates_only_lessons_from_earlier_nights(monkeypatch
                                {"A": "s", "B": "s", "C": "s"})
     assert res == {"created": ["NEW"], "merged": ["OLD", "NEW"]}
     assert calls == [("OLD", True), ("NEW", False)]  # an earlier night's lesson vs one created tonight
+
+
+# --- replay-best posteriors ---
+
+def test_replay_best_deltas_credit_best_and_charge_the_arm_used():
+    d = maths.replay_best_deltas([("dairy", "6-12", 0.0, 0.3), ("dairy", "6-12", 0.3, 0.3), ("bakery", "0-6", None, 0.2)])
+    assert d == {"dairy:6-12:30": (10.0, 0.0), "dairy:6-12:0": (0.0, 5.0), "bakery:0-6:20": (5.0, 0.0)}
+
+
+def test_credit_arms_and_items():
+    from app.db import Outcome
+    from app.nightly import credit_arms, replay_items
+    rec = {0.0: 700, 0.1: 918, 0.2: 980, 0.3: 1040, 0.4: 1080, 0.5: 1000}
+    rows = [regret_row("BETTER", 918, rec), regret_row("BEST", 1080, rec), regret_row("UNKNOWN", 700, rec),
+            regret_row("BLOCKED", 1050, rec)]
+    allowed = {"BETTER": [0.0, 0.1, 0.2, 0.3], "BLOCKED": [0.0, 0.1, 0.2, 0.3]}
+    credit = credit_arms(rows, allowed)
+    # BEST: no regret -> what was done is credited (missing). BLOCKED: only the blocked 40% beat it -> missing too.
+    assert credit == {"BETTER": 0.3, "UNKNOWN": None}
+
+    def out(bid, actions, hours=10.0):
+        return Outcome(learning_on=True, sim_day=1, batch_id=bid, category="dairy", hours_to_expiry=hours,
+                       bucket="6-12", revenue=0, units_sold=0, units_wasted=0, actions=actions)
+    shelf = {"agent": "shelf_price", "discount": 0.1, "hours_to_expiry": 4.0}
+    bundle = {"agent": "bundle", "discount": 0.0968, "hours_to_expiry": 3.0}
+    items = replay_items([out("BETTER", [shelf, bundle]), out("BEST", []), out("UNKNOWN", [shelf])], credit)
+    # last shelf markdown sets the arm used and the bucket; a bundle's discount is not an arm; UNKNOWN skipped
+    assert items == [("dairy", "0-6", 0.1, 0.3)]
