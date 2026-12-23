@@ -1,0 +1,102 @@
+import pytest
+import respx
+
+from dsd_contracts import ActionRecord, DayClosed, OutcomeRecorded, idempotency_key, make_event
+from dsd_contracts import api as A
+from tests.fakes import FakeMemory, FakeSimulator, demand, fake_inventory, recovery
+
+pytestmark = pytest.mark.integration
+SITUATION = "dairy | 6-12h to expiry | rain | event=none | payday=no"
+
+
+@pytest.fixture
+def fakes():
+    mem, sim = FakeMemory(), FakeSimulator()
+    with respx.mock(assert_all_called=False) as m:
+        m.route(host="memory").mock(side_effect=mem)
+        m.route(host="simulator").mock(side_effect=sim)
+        m.route(host="inventory").mock(side_effect=fake_inventory)
+        yield mem, sim
+
+
+def outcome(day, batch, arm, lesson_ids=()):
+    sold = round(40 * demand(arm))
+    action = ActionRecord(proposal_id=f"p-{batch}", run_id=f"r{day}", agent="shelf_price", action="markdown",
+                          tier="auto", discount=arm, price=round(60 * (1 - arm), 2), lesson_ids=list(lesson_ids),
+                          approved_by="auto", category="dairy", sim_hour=18, hours_to_expiry=10.0)
+    return OutcomeRecorded(batch_id=batch, sim_day=day, revenue=round(60 * (1 - arm) * sold, 2), units_sold=sold,
+                           units_wasted=40 - sold, actions=[action])
+
+
+def post_outcome(client, o):
+    ev = make_event("outcome.recorded", o, idempotency_key(f"r{o.sim_day}", o.batch_id, "shelf", 1))
+    return client.post("/events", json=ev.model_dump(mode="json")).json()
+
+
+def close_day(client, day):
+    ev = make_event("day.closed", DayClosed(store_id="store-1", sim_day=day), f"close:{day}")
+    return client.post("/events", json=ev.model_dump(mode="json")).json()
+
+
+def test_nightly_lessons_posteriors_regret_then_idempotent(client, fakes):
+    mem, sim = fakes
+    for i, arm in enumerate([0.0, 0.0, 0.1]):
+        assert post_outcome(client, outcome(1, f"D1-B{i}", arm)) == {"stored": True}
+    assert post_outcome(client, outcome(1, "D1-B0", 0.0)) == {"stored": False}
+    assert close_day(client, 1) == {"sim_day": 1, "status": "done"}
+    assert sim.replays == 6
+    summary = client.get("/nightly/1").json()["summary"]
+    assert summary["critic"] == "rules" and summary["batches"] == 3
+    # 3 drafts share one situation -> 1 new candidate, 2 merged as evidence
+    assert len(summary["lessons"]["created"]) == 1 and len(summary["lessons"]["merged"]) == 2
+    [lesson] = mem.lessons.values()
+    assert lesson["situation"] == SITUATION and lesson["suggested_discount"] == 0.3
+    assert lesson["status"] == "candidate" and lesson["evidence"].count("regret") == 3
+    assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10"}
+    assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 5 * 12 / 40)
+    regret = client.get("/regret/1").json()
+    assert regret[0]["best_arm"] == 0.3 and regret[0]["regret"] == pytest.approx(recovery(0.3) - 60 * 12)
+    [point] = [A.CurvePoint.model_validate(p) for p in client.get("/curve").json()]
+    assert point.sim_day == 1 and point.regret_on > 0 and point.regret_off is None
+
+    snap = (dict(mem.lessons), dict(mem.posteriors), list(mem.feedback), sim.replays, client.get("/curve").json())
+    assert client.post("/nightly/1").json() == {"sim_day": 1, "status": "skipped"}
+    assert close_day(client, 1)["status"] == "skipped"
+    assert (dict(mem.lessons), dict(mem.posteriors), list(mem.feedback), sim.replays,
+            client.get("/curve").json()) == snap
+
+    # day 2: an action cited the lesson and did better than day 1's latest regret -> success feedback
+    post_outcome(client, outcome(2, "D2-B0", 0.3, lesson_ids=[lesson["lesson_id"]]))
+    assert client.post("/nightly/2").json()["status"] == "done"
+    assert client.get("/nightly/2").json()["summary"]["feedback"] == {"success": 1, "failure": 0, "skipped": 0}
+    assert mem.feedback == [(lesson["lesson_id"], True)]
+
+
+def test_learning_off_stores_regret_only(client, fakes):
+    mem, _ = fakes
+    assert client.post("/mode", json={"learning": False}).json() == {"learning": False}
+    post_outcome(client, outcome(1, "B", 0.0))
+    client.post("/nightly/1")
+    assert mem.lessons == {} and mem.posteriors == {}
+    assert client.get("/curve").json() == [{"sim_day": 1, "regret_on": None, "regret_off": recovery(0.3) - 720.0}]
+
+
+def test_feedback_skipped_without_earlier_regret(client, fakes):
+    mem, _ = fakes
+    post_outcome(client, outcome(1, "B", 0.3, lesson_ids=["L-unknown"]))
+    client.post("/nightly/1")
+    assert client.get("/nightly/1").json()["summary"]["feedback"]["skipped"] == 1 and mem.feedback == []
+
+
+def test_simulator_failure_releases_claim(client, fakes, monkeypatch):
+    from app.clients import simulator
+
+    async def boom(*a, **k):
+        raise RuntimeError("sim down")
+    post_outcome(client, outcome(5, "B", 0.0))
+    real = simulator.replay
+    monkeypatch.setattr(simulator, "replay", boom)
+    with pytest.raises(RuntimeError):
+        client.post("/nightly/5")
+    monkeypatch.setattr(simulator, "replay", real)
+    assert client.post("/nightly/5").json()["status"] == "done"

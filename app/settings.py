@@ -10,8 +10,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://dsd:dsd@db:5432/dsd"
     redis_url: str = "redis://redis:6379/0"
     simulator_url: str = "http://simulator:8004"
+    inventory_url: str = "http://inventory:8002"
     memory_url: str = "http://memory:8005"
     learning_enabled: bool = True
+    bus_enabled: bool = True  # internal: tests switch the Redis consumer off
     azure_openai_endpoint: str = ""
     azure_openai_api_key: str = ""
     azure_openai_api_version: str = ""
