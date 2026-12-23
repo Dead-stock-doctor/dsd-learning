@@ -1,0 +1,179 @@
+"""The nightly job: observer -> critic -> curator -> feedback -> posteriors -> curve."""
+import logging
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+
+from dsd_contracts import ARMS, Batch, DayContext, OutcomeRecorded, expiry_bucket, situation_text
+from dsd_contracts import api as A
+
+from . import critic, maths
+from .clients import inventory, memory, simulator
+from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session
+from .embeddings import embed
+
+log = logging.getLogger(__name__)
+
+
+async def store_outcome(o: OutcomeRecorded, learning_on: bool) -> bool:
+    """Store an outcome.recorded payload with its actions. False if it was already stored."""
+    if o.actions:
+        category, hours = o.actions[0].category, o.actions[0].hours_to_expiry
+    else:
+        b = await inventory.batch(o.batch_id)
+        category, hours = (b.category, b.hours_to_expiry) if b else ("unknown", 24.0)
+    row = dict(learning_on=learning_on, sim_day=o.sim_day, batch_id=o.batch_id, category=category,
+               hours_to_expiry=hours, bucket=expiry_bucket(hours), revenue=o.revenue, units_sold=o.units_sold,
+               units_wasted=o.units_wasted, actions=[a.model_dump(mode="json") for a in o.actions])
+    async with Session() as s:
+        res = await s.execute(insert(Outcome).values(**row).on_conflict_do_nothing().returning(Outcome.batch_id))
+        await s.commit()
+        return res.first() is not None
+
+
+async def _claim(sim_day: int, learning_on: bool) -> bool:
+    async with Session() as s:
+        res = await s.execute(insert(NightlyRun).values(sim_day=sim_day, learning_on=learning_on, status="running")
+                              .on_conflict_do_nothing().returning(NightlyRun.sim_day))
+        await s.commit()
+        return res.first() is not None
+
+
+async def _finish(sim_day: int, learning_on: bool, summary: dict | None) -> None:
+    async with Session() as s:
+        row = await s.get(NightlyRun, (learning_on, sim_day))
+        if summary is None:
+            await s.delete(row)  # failed: release the claim so it can be retried
+        else:
+            row.status, row.summary = "done", summary
+        await s.commit()
+
+
+async def observe(sim_day: int, outcomes: list[Outcome], learning_on: bool) -> list[BatchRegret]:
+    ids = [o.batch_id for o in outcomes]
+    by_arm = {arm: await simulator.replay(sim_day, ids, arm) for arm in ARMS}
+    rows = []
+    for o in outcomes:
+        rec = {a: by_arm[a].get(o.batch_id, 0.0) for a in ARMS}
+        arm, best = maths.best_arm(rec)
+        rows.append(BatchRegret(learning_on=learning_on, sim_day=sim_day, batch_id=o.batch_id, category=o.category,
+                                bucket=o.bucket, actual=o.revenue, best=best, best_arm=arm, regret=best - o.revenue,
+                                recovery_by_arm={str(a): v for a, v in rec.items()}))
+    return rows
+
+
+async def situation_for(o: Outcome, ctx: DayContext) -> tuple[str, dict]:
+    """sim.situation_text for the batch as it was when acted on (hours from the first action)."""
+    rec = await inventory.batch(o.batch_id)
+    if rec is not None:
+        batch = Batch.model_validate(rec.model_dump(exclude={"status"}) | {"hours_to_expiry": o.hours_to_expiry})
+        detail = batch.model_dump(mode="json")
+    else:  # inventory unreachable: only the fields situation_text reads
+        batch = Batch.model_construct(category=o.category, hours_to_expiry=o.hours_to_expiry)
+        detail = {"batch_id": o.batch_id, "category": o.category, "hours_to_expiry": o.hours_to_expiry}
+    return situation_text(batch, ctx), detail
+
+
+async def curate(drafts: list[critic.LessonDraft], situations: dict[str, str]) -> dict:
+    created, merged = [], []
+    for d in drafts:
+        situation = situations[d.batch_id]
+        vec = await embed(situation)
+        near = await memory.nearest(vec, d.category)
+        if near and near["similarity"] > maths.DEDUP_SIMILARITY:
+            await memory.add_evidence(near["lesson_id"], d.evidence)
+            merged.append(near["lesson_id"])
+        else:
+            body = A.LessonCreate(situation=situation, advice=d.advice, evidence=d.evidence,
+                                  suggested_discount=d.suggested_discount, category=d.category)
+            created.append((await memory.create_lesson(body, vec)).lesson_id)
+    return {"created": created, "merged": merged}
+
+
+async def send_feedback(sim_day: int, outcomes: list[Outcome], regrets: dict[str, BatchRegret],
+                        learning_on: bool) -> dict:
+    sent = {"success": 0, "failure": 0, "skipped": 0}
+    async with Session() as s:
+        for o in outcomes:
+            lesson_ids = sorted({lid for a in o.actions for lid in a.get("lesson_ids") or []})
+            if not lesson_ids:
+                continue
+            prev = (await s.scalars(
+                select(BatchRegret).where(BatchRegret.learning_on == learning_on, BatchRegret.category == o.category,
+                                          BatchRegret.bucket == o.bucket, BatchRegret.sim_day < sim_day)
+                .order_by(BatchRegret.sim_day.desc(), BatchRegret.batch_id.desc()).limit(1))).first()
+            if prev is None:
+                sent["skipped"] += len(lesson_ids)
+                continue
+            ok = regrets[o.batch_id].regret < prev.regret
+            for lid in lesson_ids:
+                if await memory.feedback(lid, ok):
+                    sent["success" if ok else "failure"] += 1
+    return sent
+
+
+async def update_posteriors(outcomes: list[Outcome]) -> int:
+    deltas = maths.posterior_deltas([{"units_sold": o.units_sold, "units_wasted": o.units_wasted,
+                                      "actions": o.actions} for o in outcomes])
+    current = await memory.get_posteriors(sorted(deltas))
+    await memory.put_posteriors(maths.apply_deltas(current, deltas))
+    return len(deltas)
+
+
+async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret], run_id: str,
+                learning_on: bool) -> dict:
+    by_id = {r.batch_id: r for r in regrets}
+    o_by_id = {o.batch_id: o for o in outcomes}
+    top = [r for r in sorted(regrets, key=lambda r: r.regret, reverse=True)[:maths.TOP_REGRET_BATCHES] if r.regret > 0]
+    ctx = await simulator.day_context(sim_day) or DayContext.model_construct(
+        sim_day=sim_day, hour=0, weather="unknown", event=None, is_payday=False)
+    situations, batches = {}, []
+    for r in top:
+        o = o_by_id[r.batch_id]
+        situations[r.batch_id], detail = await situation_for(o, ctx)
+        batches.append({"batch_id": r.batch_id, "sim_day": sim_day, "situation": situations[r.batch_id],
+                        "batch": detail, "context": ctx.model_dump(mode="json"), "category": r.category,
+                        "bucket": r.bucket, "actions": o.actions, "units_sold": o.units_sold,
+                        "units_wasted": o.units_wasted, "actual": r.actual, "best": r.best, "best_arm": r.best_arm,
+                        "regret": r.regret, "recovery_by_arm": r.recovery_by_arm})
+    existing = []
+    for cat in sorted({b["category"] for b in batches}):
+        existing += [lv.model_dump(include={"situation", "advice", "suggested_discount", "category", "status"})
+                     for lv in await memory.lessons(cat)]
+    drafts, source = await critic.critique(batches, existing, run_id)
+    return {"critic": source, "lessons": await curate(drafts, situations),
+            "feedback": await send_feedback(sim_day, outcomes, by_id, learning_on),
+            "posterior_keys": await update_posteriors(outcomes)}
+
+
+async def run(sim_day: int, learning_on: bool) -> A.NightlyResult:
+    """Idempotent per (sim_day, learning_on): a second call returns status 'skipped' and changes nothing."""
+    run_id = f"nightly:{'on' if learning_on else 'off'}:{sim_day}"
+    if not await _claim(sim_day, learning_on):
+        log.info(f"nightly day {sim_day} already done", extra={"run_id": run_id})
+        return A.NightlyResult(sim_day=sim_day, status="skipped")
+    try:
+        async with Session() as s:
+            outcomes = list((await s.scalars(select(Outcome).where(
+                Outcome.sim_day == sim_day, Outcome.learning_on == learning_on).order_by(Outcome.batch_id))).all())
+        regrets = await observe(sim_day, outcomes, learning_on) if outcomes else []
+        total = sum(r.regret for r in regrets)
+        async with Session() as s:
+            await s.execute(delete(BatchRegret).where(BatchRegret.sim_day == sim_day,
+                                                      BatchRegret.learning_on == learning_on))
+            s.add_all(regrets)
+            await s.commit()
+        summary: dict = {"sim_day": sim_day, "learning_on": learning_on, "batches": len(outcomes),
+                         "total_regret": round(total, 2)}
+        if learning_on and outcomes:
+            summary |= await learn(sim_day, outcomes, regrets, run_id, learning_on)
+        async with Session() as s:  # the curve point appears only once learning is complete
+            await s.merge(DailyRegret(sim_day=sim_day, learning_on=learning_on, total_regret=total))
+            await s.commit()
+        await _finish(sim_day, learning_on, summary)
+        log.info(f"nightly done: {summary}", extra={"run_id": run_id})
+        return A.NightlyResult(sim_day=sim_day, status="done")
+    except Exception:
+        await _finish(sim_day, learning_on, None)
+        log.exception("nightly failed", extra={"run_id": run_id})
+        raise
