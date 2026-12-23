@@ -49,3 +49,21 @@ def snap_arm(discount: float | None) -> float | None:
     if discount is None:
         return None
     return next((a for a in ARMS if abs(a - discount) <= 1e-9), None)
+
+
+def effective_floor(unit_cost: float, floor_price: float, hours_left: float, below_cost_within_hours: float) -> float:
+    """The orchestrator's rule (services/orchestrator/app/guardrails.py): below cost only near expiry."""
+    return floor_price if hours_left <= below_cost_within_hours else max(unit_cost, floor_price)
+
+
+def allowed_arms(list_price: float, unit_cost: float, floor_price: float, hours_left: float,
+                 max_cut: float, below_cost_within_hours: float) -> list[float]:
+    """The ARMS the guardrails would let through for this batch at that time, smallest cut first."""
+    floor = effective_floor(unit_cost, floor_price, hours_left, below_cost_within_hours)
+    return [a for a in ARMS if a <= max_cut + 1e-9 and list_price * (1 - a) >= floor - 1e-9]
+
+
+def best_allowed(recovery_by_arm: dict[float, float], allowed: list[float]) -> tuple[float, float] | None:
+    """best_arm over the allowed arms only; None when no arm is allowed."""
+    rec = {a: v for a, v in recovery_by_arm.items() if any(abs(a - x) <= 1e-9 for x in allowed)}
+    return best_arm(rec) if rec else None
