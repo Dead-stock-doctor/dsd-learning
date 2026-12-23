@@ -38,9 +38,10 @@ async def create_lesson(body: A.LessonCreate, embedding: list[float]) -> A.Lesso
         return A.LessonView.model_validate(r.json())
 
 
-async def add_evidence(lesson_id: str, evidence: str) -> None:
+async def add_evidence(lesson_id: str, evidence: str, corroborated: bool = False) -> None:
     async with _c() as c:
-        (await c.post(f"/lessons/{lesson_id}/evidence", json={"evidence": evidence})).raise_for_status()
+        body = {"evidence": evidence, "corroborated": corroborated}
+        (await c.post(f"/lessons/{lesson_id}/evidence", json=body)).raise_for_status()
 
 
 async def feedback(lesson_id: str, success: bool) -> bool:

@@ -79,3 +79,31 @@ def test_critic_drops_a_blocked_suggestion():
               critic.LessonDraft(batch_id="B11", advice="When x, cut 30%", evidence="B11: 1040 vs 918",
                                  suggested_discount=0.3, category="dairy")]
     assert [d.suggested_discount for d in critic._clean(drafts, batches)] == [0.3]
+
+
+async def test_curator_corroborates_only_lessons_from_earlier_nights(monkeypatch):
+    from app import nightly
+    calls, created = [], []
+
+    async def embed(_):
+        return [0.0]
+
+    async def nearest(vec, category):
+        return {"lesson_id": "OLD", "similarity": 0.95} if category == "dairy" else (
+            {"lesson_id": created[0], "similarity": 0.95} if created else None)
+
+    async def add_evidence(lid, evidence, corroborated=False):
+        calls.append((lid, corroborated))
+
+    async def create_lesson(body, vec):
+        created.append("NEW")
+        return type("V", (), {"lesson_id": "NEW"})()
+    monkeypatch.setattr(nightly, "embed", embed)
+    for name, fn in (("nearest", nearest), ("add_evidence", add_evidence), ("create_lesson", create_lesson)):
+        monkeypatch.setattr(nightly.memory, name, fn)
+    d = lambda bid, cat: critic.LessonDraft(batch_id=bid, advice="When x, y", evidence="e",  # noqa: E731
+                                            suggested_discount=0.1, category=cat)
+    res = await nightly.curate([d("A", "dairy"), d("B", "bakery"), d("C", "bakery")],
+                               {"A": "s", "B": "s", "C": "s"})
+    assert res == {"created": ["NEW"], "merged": ["OLD", "NEW"]}
+    assert calls == [("OLD", True), ("NEW", False)]  # an earlier night's lesson vs one created tonight
