@@ -63,11 +63,13 @@ class FakeMemory:
 class FakeSimulator:
     def __init__(self):
         self.replays = 0
+        self.from_hours: dict[str, int | None] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/replay":
             self.replays += 1
             body = json.loads(request.content)
+            self.from_hours |= {a["batch_id"]: a.get("from_hour") for a in body["actions"]}
             return httpx.Response(200, json={"batches": [{"batch_id": a["batch_id"], "recovery": recovery(a["discount"])}
                                                          for a in body["actions"]]})
         if mm := re.fullmatch(r"/day/(\d+)/context", request.url.path):

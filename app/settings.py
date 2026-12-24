@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     # The orchestrator's guardrails, same env names: lessons only suggest discounts they would allow.
     # replay_best (default): credit the best allowed replayed arm. sell_through: the brief's alpha += 5 x sold.
     posterior_update: str = "replay_best"
-    posterior_decay: float = 0.9  # old evidence x this on every update; 1.0 = never forget
+    posterior_decay: float = 0.9
+    replay_from_decision: bool = True  # D45: replay each batch from its last markdown, not from opening  # old evidence x this on every update; 1.0 = never forget
     max_cut: float = 0.5
     below_cost_within_hours: float = 6.0
     bus_enabled: bool = True  # internal: tests switch the Redis consumer off

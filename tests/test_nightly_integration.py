@@ -136,3 +136,24 @@ def test_sell_through_mode_keeps_the_briefs_update(client, fakes, monkeypatch):
     close_day(client, 1)
     assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10"}
     assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 2 * 12 / 40)
+
+
+def test_replay_starts_after_the_last_markdown_of_the_day(client, fakes):
+    _, sim = fakes
+    o = outcome(1, "B", 0.3)
+    o.actions = [o.actions[0].model_copy(update={"sim_hour": 18, "hours_to_expiry": 14.0})]   # expires day 2 08:00
+    post_outcome(client, o)
+    post_outcome(client, outcome(1, "C", 0.3))       # its markdown's 10 h does not match day 1 18:00: from opening
+    client.post("/nightly/1")
+    assert sim.from_hours == {"B": 19, "C": None}
+
+
+def test_replay_from_opening_when_turned_off(client, fakes, monkeypatch):
+    from app.settings import settings
+    monkeypatch.setattr(settings, "replay_from_decision", False)
+    _, sim = fakes
+    o = outcome(1, "B", 0.3)
+    o.actions = [o.actions[0].model_copy(update={"sim_hour": 18, "hours_to_expiry": 14.0})]
+    post_outcome(client, o)
+    client.post("/nightly/1")
+    assert sim.from_hours == {"B": None}

@@ -9,9 +9,10 @@ from ..settings import settings
 TIMEOUT = httpx.Timeout(30.0)
 
 
-async def replay(sim_day: int, batch_ids: list[str], arm: float) -> dict[str, float]:
-    """POST /replay with every batch at one arm -> {batch_id: recovery}."""
-    req = A.ReplayRequest(sim_day=sim_day, actions=[A.ReplayAction(batch_id=b, discount=arm) for b in batch_ids])
+async def replay(sim_day: int, from_hours: dict[str, int | None], arm: float) -> dict[str, float]:
+    """POST /replay with every batch at one arm, each from its own hour (D45; None: from opening) -> {batch_id: recovery}."""
+    req = A.ReplayRequest(sim_day=sim_day, actions=[A.ReplayAction(batch_id=b, discount=arm, from_hour=h)
+                                                    for b, h in from_hours.items()])
     async with httpx.AsyncClient(base_url=settings.simulator_url, timeout=TIMEOUT) as c:
         r = await c.post("/replay", json=req.model_dump(mode="json"))
         r.raise_for_status()

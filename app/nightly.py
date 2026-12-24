@@ -4,6 +4,7 @@ import logging
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
+from dsd_common.clock import CLOSE_HOUR
 from dsd_contracts import ARMS, Batch, DayContext, OutcomeRecorded, expiry_bucket, situation_text
 from dsd_contracts import api as A
 
@@ -50,9 +51,19 @@ async def _finish(sim_day: int, learning_on: bool, summary: dict | None) -> None
         await s.commit()
 
 
+async def from_hours(sim_day: int, outcomes: list[Outcome]) -> dict[str, int | None]:
+    """Each batch's replay start (D45): the hour its last same-day shelf markdown reached shoppers, else opening."""
+    out = {}
+    for o in outcomes:
+        rec = await inventory.batch(o.batch_id) if settings.replay_from_decision else None
+        out[o.batch_id] = (maths.replay_from_hour(sim_day, o.actions, rec.expires_at, CLOSE_HOUR)
+                           if rec is not None else None)
+    return out
+
+
 async def observe(sim_day: int, outcomes: list[Outcome], learning_on: bool) -> list[BatchRegret]:
-    ids = [o.batch_id for o in outcomes]
-    by_arm = {arm: await simulator.replay(sim_day, ids, arm) for arm in ARMS}
+    starts = await from_hours(sim_day, outcomes)
+    by_arm = {arm: await simulator.replay(sim_day, starts, arm) for arm in ARMS}
     rows = []
     for o in outcomes:
         rec = {a: by_arm[a].get(o.batch_id, 0.0) for a in ARMS}

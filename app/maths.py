@@ -63,6 +63,18 @@ def decay(value: float, gamma: float) -> float:
     return 1.0 + gamma * (value - 1.0)
 
 
+def replay_from_hour(sim_day: int, actions: list[dict], expires_at, close_hour: int) -> int | None:
+    """D45 from_hour for a batch: the hour after its last shelf-price markdown made on sim_day (a label set at hour h
+    reaches shoppers at h + 1). None, i.e. replay from opening, when no markdown on that day took effect: the day
+    started at a price chosen earlier. A markdown's day comes from its hours_to_expiry and the batch's expiry."""
+    from dsd_contracts import hours_to_expiry
+    hours = [a["sim_hour"] + 1 for a in actions
+             if a.get("agent") == "shelf_price" and snap_arm(a.get("discount")) is not None
+             and a.get("sim_hour") is not None and a["sim_hour"] + 1 < close_hour
+             and abs(hours_to_expiry(expires_at, sim_day, a["sim_hour"]) - a["hours_to_expiry"]) < 0.5]
+    return max(hours) if hours else None
+
+
 def apply_deltas(current: dict[str, Beta], deltas: dict[str, tuple[float, float]],
                  gamma: float = 1.0) -> dict[str, Beta]:
     """Old evidence fades by gamma before tonight's is added, so later days outweigh early ones."""

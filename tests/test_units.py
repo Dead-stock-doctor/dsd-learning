@@ -1,3 +1,5 @@
+from datetime import UTC
+
 import pytest
 
 from app import critic, maths
@@ -188,3 +190,19 @@ def test_apply_deltas_decays_old_evidence_first():
     assert new["k"] == Beta(alpha=8, beta=2)          # 1 + .5*10 + 2, 1 + .5*2
     assert new["fresh"] == Beta(alpha=1, beta=3)      # unknown keys start at the prior
     assert maths.apply_deltas({"k": Beta(alpha=11, beta=3)}, {"k": (2.0, 0.0)})["k"] == Beta(alpha=13, beta=3)
+
+
+def _md(hour, hours_left, discount=0.3, agent="shelf_price"):
+    return {"agent": agent, "discount": discount, "sim_hour": hour, "hours_to_expiry": hours_left}
+
+
+def test_replay_from_hour_is_the_hour_after_the_last_same_day_markdown():
+    from datetime import datetime
+    exp = datetime(2026, 1, 2, 8, tzinfo=UTC)                       # day 2, hour 8
+    assert maths.replay_from_hour(2, [_md(15, 17), _md(18, 14)], datetime(2026, 1, 3, 8, tzinfo=UTC),
+                                  22) == 19                                 # day 2 18:00 is 14 h before day 3 08:00
+    assert maths.replay_from_hour(1, [_md(14, 18), _md(18, 14)], exp, 22) == 19
+    assert maths.replay_from_hour(2, [_md(18, 14)], exp, 22) is None        # that markdown was on day 1
+    assert maths.replay_from_hour(1, [_md(14, 18), _md(21, 11)], exp, 22) == 15   # 21:00 never reached shoppers
+    assert maths.replay_from_hour(1, [_md(14, 18, agent="bundle")], exp, 22) is None
+    assert maths.replay_from_hour(1, [], exp, 22) is None
