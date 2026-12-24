@@ -74,8 +74,10 @@ def _structured_llm():
 
 
 def _clean(drafts: list[LessonDraft], batches: list[dict]) -> list[LessonDraft]:
-    """Code decides: a draft must name an input batch, cite evidence and suggest only an allowed discount."""
+    """Code decides: a draft must name an input batch, cite evidence and suggest only an allowed discount.
+    The category is the batch's: agents search by it, and the model has answered "Pricing Strategy"."""
     allowed = {b["batch_id"]: b.get("allowed_discounts") for b in batches}
+    categories = {b["batch_id"]: b.get("category") for b in batches}
     out = []
     for d in drafts:
         if d.batch_id not in allowed or not d.evidence.strip():
@@ -85,7 +87,7 @@ def _clean(drafts: list[LessonDraft], batches: list[dict]) -> list[LessonDraft]:
         if arm is not None and arms is not None and not any(abs(arm - a) <= 1e-9 for a in arms):
             log.info(f"dropped draft for {d.batch_id}: {arm} is not an allowed discount {arms}")
             continue
-        out.append(d.model_copy(update={"suggested_discount": arm}))
+        out.append(d.model_copy(update={"suggested_discount": arm, "category": categories[d.batch_id] or d.category}))
     return out[:MAX_LESSONS]
 
 

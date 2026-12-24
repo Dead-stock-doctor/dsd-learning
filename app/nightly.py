@@ -100,13 +100,45 @@ def lesson_candidates(regrets: list[BatchRegret], allowed: dict[str, list[float]
     return sorted(out, key=lambda c: c["regret"], reverse=True)[:maths.TOP_REGRET_BATCHES]
 
 
+def same_lesson(hits: list[dict], draft: critic.LessonDraft, situation: str) -> dict | None:
+    """The existing lesson this draft repeats, if any.
+
+    Similarity alone is not enough: situations are one template, so rain and clear days score above 0.90, and a
+    draft for 40% must not count as evidence for 20%."""
+    return next((h for h in hits if h["similarity"] > maths.DEDUP_SIMILARITY and h["situation"] == situation
+                 and h["suggested_discount"] == draft.suggested_discount), None)
+
+
+def confirmations(batches: list[dict], drafts: list[critic.LessonDraft], existing: list[dict]) -> list[critic.LessonDraft]:
+    """Candidates that tonight's replay supports again, drafted by code when the critic did not repeat them.
+
+    The model is told not to repeat existing lessons, so without this no candidate would ever go active."""
+    candidates = {(e["situation"], e["suggested_discount"]) for e in existing if e["status"] == "candidate"}
+    situations = {b["batch_id"]: b["situation"] for b in batches}
+    drafted = {(situations[d.batch_id], d.suggested_discount) for d in drafts}
+    return [d for d in critic.rule_based(batches)
+            if (key := (situations[d.batch_id], d.suggested_discount)) in candidates and key not in drafted]
+
+
+async def release_interrupted() -> None:
+    """At start-up, before events are read: a night cut short by a crash must run again, not count as done."""
+    async with Session() as s:
+        await s.execute(delete(NightlyRun).where(NightlyRun.status == "running"))
+        await s.commit()
+
+
 async def curate(drafts: list[critic.LessonDraft], situations: dict[str, str]) -> dict:
     created, merged = [], []
+    try:  # before anything is stored
+        vectors = {s: await embed(s) for s in {situations[d.batch_id] for d in drafts}}
+    except Exception as e:  # a refused key must not stop regret, feedback and posteriors night after night
+        log.error(f"embeddings failed ({type(e).__name__}: {e}); no lessons tonight")
+        return {"created": [], "merged": [], "error": type(e).__name__}
     for d in drafts:
         situation = situations[d.batch_id]
-        vec = await embed(situation)
-        near = await memory.nearest(vec, d.category)
-        if near and near["similarity"] > maths.DEDUP_SIMILARITY:
+        vec = vectors[situation]
+        near = same_lesson(await memory.nearest(vec, d.category), d, situation)
+        if near:
             # Same lesson from an earlier night (not one created tonight): memory puts a candidate on probation.
             await memory.add_evidence(near["lesson_id"], d.evidence, corroborated=near["lesson_id"] not in created)
             merged.append(near["lesson_id"])
@@ -207,6 +239,7 @@ async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret
         existing += [lv.model_dump(include={"situation", "advice", "suggested_discount", "category", "status"})
                      for lv in await memory.lessons(cat)]
     drafts, source = await critic.critique(batches, existing, run_id)
+    drafts += confirmations(batches, drafts, existing)
     return {"critic": source, "lessons": await curate(drafts, situations),
             "feedback": await send_feedback(sim_day, outcomes, by_id, learning_on),
             "posterior_keys": await update_posteriors(outcomes, credit_arms(regrets, allowed))}

@@ -46,6 +46,7 @@ async def handle_event(ev: Event) -> object:
 async def lifespan(_app):
     consumer = None
     if settings.bus_enabled:
+        await nightly.release_interrupted()
         consumer = Consumer(settings.redis_url, "learning", ["outcome.recorded", "day.closed"], handle_event)
         consumer.start()
     yield

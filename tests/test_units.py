@@ -89,8 +89,8 @@ async def test_curator_corroborates_only_lessons_from_earlier_nights(monkeypatch
         return [0.0]
 
     async def nearest(vec, category):
-        return {"lesson_id": "OLD", "similarity": 0.95} if category == "dairy" else (
-            {"lesson_id": created[0], "similarity": 0.95} if created else None)
+        same = {"situation": "s", "suggested_discount": 0.1, "similarity": 0.95}
+        return [{"lesson_id": "OLD", **same}] if category == "dairy" else [{"lesson_id": i, **same} for i in created]
 
     async def add_evidence(lid, evidence, corroborated=False):
         calls.append((lid, corroborated))
@@ -107,6 +107,43 @@ async def test_curator_corroborates_only_lessons_from_earlier_nights(monkeypatch
                                {"A": "s", "B": "s", "C": "s"})
     assert res == {"created": ["NEW"], "merged": ["OLD", "NEW"]}
     assert calls == [("OLD", True), ("NEW", False)]  # an earlier night's lesson vs one created tonight
+
+
+def test_the_category_comes_from_the_batch_not_the_model():
+    draft = critic.LessonDraft(batch_id="A", advice="x", evidence="e", suggested_discount=0.2, category="Pricing Strategy")
+    assert [d.category for d in critic._clean([draft], [{"batch_id": "A", "category": "dairy"}])] == ["dairy"]
+
+
+def test_replay_confirms_a_candidate_the_model_did_not_repeat():
+    from app.nightly import confirmations
+    b = {"batch_id": "A", "situation": "s", "category": "dairy", "bucket": "6-12", "sim_day": 2, "actions": [],
+         "actual": 700, "best": 1040, "best_arm": 0.3, "regret": 340}
+    old = {"situation": "s", "suggested_discount": 0.3, "status": "candidate"}
+    [d] = confirmations([b], [], [old])
+    assert (d.batch_id, d.suggested_discount) == ("A", 0.3)
+    assert confirmations([b], [d], [old]) == []  # the critic repeated it itself
+    for other in ({"status": "active"}, {"suggested_discount": 0.2}, {"situation": "t"}):
+        assert confirmations([b], [], [old | other]) == []
+
+
+async def test_failed_embeddings_cost_the_lessons_not_the_night(monkeypatch):
+    from app import nightly
+
+    async def refused(_):
+        raise RuntimeError("401")
+    monkeypatch.setattr(nightly, "embed", refused)
+    d = critic.LessonDraft(batch_id="A", advice="x", evidence="e", suggested_discount=0.2, category="dairy")
+    assert await nightly.curate([d], {"A": "s"}) == {"created": [], "merged": [], "error": "RuntimeError"}
+
+
+def test_only_the_same_situation_and_discount_is_the_same_lesson():
+    from app.nightly import same_lesson
+    rain, clear = "dairy | 6-12h to expiry | rain", "dairy | 6-12h to expiry | clear"
+    draft = critic.LessonDraft(batch_id="A", advice="x", evidence="e", suggested_discount=0.2, category="dairy")
+    hit = {"lesson_id": "L", "similarity": 1.0, "situation": rain, "suggested_discount": 0.2}
+    assert same_lesson([hit | {"suggested_discount": 0.4}, hit], draft, rain) == hit
+    assert same_lesson([hit | {"similarity": 0.903}], draft, clear) is None  # measured with real embeddings
+    assert same_lesson([], draft, rain) is None
 
 
 # --- replay-best posteriors ---
