@@ -206,3 +206,10 @@ def test_replay_from_hour_is_the_hour_after_the_last_same_day_markdown():
     assert maths.replay_from_hour(1, [_md(14, 18), _md(21, 11)], exp, 22) == 15   # 21:00 never reached shoppers
     assert maths.replay_from_hour(1, [_md(14, 18, agent="bundle")], exp, 22) is None
     assert maths.replay_from_hour(1, [], exp, 22) is None
+
+
+def test_sell_through_deltas_are_shares_of_the_batch_by_arm():
+    d = maths.sell_through_deltas([("dairy", "6-12", 40, 60.0, {0.0: 1200.0, 0.5: 1500.0})])
+    assert d["st:dairy:6-12:0"] == (pytest.approx(1.0), pytest.approx(1.0))   # 1200 / 2400 = half sold, step 2
+    assert d["st:dairy:6-12:50"] == (pytest.approx(2.0), pytest.approx(0.0))  # 1500 / 1200 -> capped at all sold
+    assert maths.sell_through_deltas([("dairy", "6-12", 0, 60.0, {0.0: 10.0})]) == {}

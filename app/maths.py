@@ -58,6 +58,30 @@ def lesson_verdict(arm: float, recovery_by_arm: dict[float, float], allowed: lis
     return got >= found[1] * (1 - FEEDBACK_TOLERANCE)
 
 
+SELL_THROUGH_PREFIX = "st:"  # memory keys "st:dairy:6-12:30": share of a batch that sells at that arm, by replay
+
+
+def sell_through_key(category: str, bucket: str, arm: float) -> str:
+    return SELL_THROUGH_PREFIX + posterior_key(category, bucket, arm)
+
+
+def sell_through_deltas(items: list[tuple[str, str, int, float, dict[float, float]]]) -> dict[str, tuple[float, float]]:
+    """items: (category, bucket, units, list_price, {arm: replayed recovery}). Each arm's share of the batch that
+    would have sold, recovery / (units x list_price x (1 - arm)), capped to [0, 1], adds POSTERIOR_STEP x share to
+    alpha and the rest to beta. Unlike the replay_best posteriors (how often an arm was best), these are rupee
+    forecasts: expected recovery = mean x units x price."""
+    deltas: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for category, bucket, units, list_price, rec in items:
+        if units <= 0 or list_price <= 0:
+            continue
+        for arm, recovery in rec.items():
+            share = min(max(recovery / (units * list_price * (1 - arm)), 0.0), 1.0)
+            d = deltas[sell_through_key(category, bucket, arm)]
+            d[0] += POSTERIOR_STEP * share
+            d[1] += POSTERIOR_STEP * (1 - share)
+    return {k: (a, b) for k, (a, b) in deltas.items()}
+
+
 def decay(value: float, gamma: float) -> float:
     """Shrink the evidence above the Beta(1, 1) prior: 1 + gamma * (value - 1)."""
     return 1.0 + gamma * (value - 1.0)

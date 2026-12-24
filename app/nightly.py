@@ -230,6 +230,29 @@ async def update_posteriors(outcomes: list[Outcome], credit: dict[str, float | N
     return len(deltas)
 
 
+def decision_bucket(o: Outcome) -> str:
+    """The expiry bucket of a batch's last shelf-price markdown (the decision learning credits), else the outcome's."""
+    shelf = [a for a in o.actions if a.get("agent") == "shelf_price" and maths.snap_arm(a.get("discount")) is not None]
+    return expiry_bucket(shelf[-1]["hours_to_expiry"] if shelf else o.hours_to_expiry)
+
+
+async def update_sell_through(outcomes: list[Outcome], regrets: list[BatchRegret]) -> int:
+    """Per-arm sell-through rates from tonight's replay, for agents' rupee forecasts (expected_recovery)."""
+    by_id, items = {r.batch_id: r for r in regrets}, []
+    for o in outcomes:
+        r = by_id.get(o.batch_id)
+        rec = await inventory.batch(o.batch_id) if r else None
+        if r is None or rec is None:
+            continue
+        items.append((o.category, decision_bucket(o), o.units_sold + o.units_wasted, rec.list_price,
+                      {float(k): v for k, v in r.recovery_by_arm.items()}))
+    deltas = maths.sell_through_deltas(items)
+    if deltas:
+        current = await memory.get_posteriors(sorted(deltas))
+        await memory.put_posteriors(maths.apply_deltas(current, deltas, settings.posterior_decay))
+    return len(deltas)
+
+
 async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret], run_id: str,
                 learning_on: bool) -> dict:
     by_id = {r.batch_id: r for r in regrets}
@@ -260,7 +283,8 @@ async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret
     drafts += confirmations(batches, drafts, existing)
     return {"critic": source, "lessons": await curate(drafts, situations),
             "feedback": await send_feedback(outcomes, by_id, allowed),
-            "posterior_keys": await update_posteriors(outcomes, credit_arms(regrets, allowed))}
+            "posterior_keys": await update_posteriors(outcomes, credit_arms(regrets, allowed)),
+            "sell_through_keys": await update_sell_through(outcomes, regrets)}
 
 
 async def run(sim_day: int, learning_on: bool) -> A.NightlyResult:

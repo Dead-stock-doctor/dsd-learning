@@ -53,7 +53,7 @@ def test_nightly_lessons_posteriors_regret_then_idempotent(client, fakes):
     assert lesson["situation"] == SITUATION and lesson["suggested_discount"] == 0.3
     assert lesson["status"] == "candidate" and lesson["evidence"].count("regret") == 3
     # replay-best: 30% (best allowed: Rs 42 >= cost 38) is credited for all 3 batches; the arms used are not
-    assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10", "dairy:6-12:30"}
+    assert {k for k in mem.posteriors if not k.startswith("st:")} == {"dairy:6-12:0", "dairy:6-12:10", "dairy:6-12:30"}
     assert mem.posteriors["dairy:6-12:30"] == {"alpha": 7.0, "beta": 1.0}   # POSTERIOR_STEP 2, three batches
     assert mem.posteriors["dairy:6-12:0"] == {"alpha": 1.0, "beta": 5.0}
     assert mem.posteriors["dairy:6-12:10"] == {"alpha": 1.0, "beta": 3.0}
@@ -134,7 +134,7 @@ def test_sell_through_mode_keeps_the_briefs_update(client, fakes, monkeypatch):
     for i, arm in enumerate([0.0, 0.0, 0.1]):
         post_outcome(client, outcome(1, f"D1-B{i}", arm))
     close_day(client, 1)
-    assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10"}
+    assert {k for k in mem.posteriors if not k.startswith("st:")} == {"dairy:6-12:0", "dairy:6-12:10"}
     assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 2 * 12 / 40)
 
 
@@ -157,3 +157,15 @@ def test_replay_from_opening_when_turned_off(client, fakes, monkeypatch):
     post_outcome(client, o)
     client.post("/nightly/1")
     assert sim.from_hours == {"B": None}
+
+
+def test_nightly_learns_sell_through_rates_for_every_arm(client, fakes):
+    mem, _ = fakes
+    post_outcome(client, outcome(1, "B", 0.3))
+    client.post("/nightly/1")
+    st = {k: v for k, v in mem.posteriors.items() if k.startswith("st:")}
+    assert len(st) == 6                                                  # every replayed arm
+    # fakes: 40 units at list 60; demand(arm) = 0.3 + 2 x arm of the batch sells, all of it from 35% off.
+    assert st["st:dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 0.3)
+    assert st["st:dairy:6-12:50"] == {"alpha": 3.0, "beta": 1.0}
+    assert client.get("/nightly/1").json()["summary"]["sell_through_keys"] == 6
