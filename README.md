@@ -12,10 +12,15 @@ The job is idempotent per `(sim_day, learning_on)`:
 1. **Observer** — simulator `POST /replay` once per arm; `regret = best − revenue` → `learning.batch_regret`.
 2. **Critic** — GPT-4o (`AZURE_OPENAI_CHAT_CRITIC`) on the 3 worst batches → ≤ 3 lessons. The situation is always
    `sim.situation_text(batch, context)` (batch from inventory `GET /batches/{id}`, context from simulator
-   `GET /day/{day}/context`), never the model's. Falls back to a rule-based critic when Azure is not configured.
-3. **Curator** — similarity > 0.90 to an existing lesson → append evidence, else a new candidate.
+   `GET /day/{day}/context`), never the model's, and so is the category.
+   Falls back to a rule-based critic when Azure is not configured.
+3. **Curator** — an existing lesson with similarity > 0.90, the same situation and the same `suggested_discount` →
+   append evidence (a candidate drawn again on a later night goes active, on probation), else a new candidate.
+   When replay supports a candidate again and the critic did not repeat it, code adds the confirmation.
+   If embeddings fail, the night goes on without new lessons.
 4. **Feedback** — each cited lesson: success if the batch's regret < the latest earlier regret in its category and bucket.
-5. **Posteriors** — per `ActionRecord` with a discount: `α += 5·sold`, `β += 5·(1 − sold)`, one `PUT /posteriors`.
+5. **Posteriors** — `replay_best` (default): the best allowed replayed arm gets `α += 5`, the arm used, if another,
+   `β += 5`. `POSTERIOR_UPDATE=sell_through`: `α += 5·sold`, `β += 5·(1 − sold)` per action. One `PUT /posteriors`.
 6. **Curve** — `learning.daily_regret`, written last, so a curve point means the night is complete.
 
 With learning off (`LEARNING_ENABLED=false` or `POST /mode`), only regret and the curve are stored.

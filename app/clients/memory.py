@@ -23,12 +23,11 @@ async def lessons(category: str) -> list[A.LessonView]:
                 if lv.status != "retired" and lv.category in (category, None)]
 
 
-async def nearest(embedding: list[float], category: str | None) -> dict | None:
+async def nearest(embedding: list[float], category: str | None, k: int = 20) -> list[dict]:
     async with _c() as c:
-        r = await c.post("/lessons/nearest", json={"embedding": embedding, "k": 1, "category": category})
+        r = await c.post("/lessons/nearest", json={"embedding": embedding, "k": k, "category": category})
         r.raise_for_status()
-        hits = r.json()
-        return hits[0] if hits else None
+        return r.json()
 
 
 async def create_lesson(body: A.LessonCreate, embedding: list[float]) -> A.LessonView:
