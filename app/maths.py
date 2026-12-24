@@ -58,11 +58,18 @@ def lesson_verdict(arm: float, recovery_by_arm: dict[float, float], allowed: lis
     return got >= found[1] * (1 - FEEDBACK_TOLERANCE)
 
 
-def apply_deltas(current: dict[str, Beta], deltas: dict[str, tuple[float, float]]) -> dict[str, Beta]:
+def decay(value: float, gamma: float) -> float:
+    """Shrink the evidence above the Beta(1, 1) prior: 1 + gamma * (value - 1)."""
+    return 1.0 + gamma * (value - 1.0)
+
+
+def apply_deltas(current: dict[str, Beta], deltas: dict[str, tuple[float, float]],
+                 gamma: float = 1.0) -> dict[str, Beta]:
+    """Old evidence fades by gamma before tonight's is added, so later days outweigh early ones."""
     out = {}
     for k, (da, db) in deltas.items():
         b = current.get(k, Beta())
-        out[k] = Beta(alpha=b.alpha + da, beta=b.beta + db)
+        out[k] = Beta(alpha=decay(b.alpha, gamma) + da, beta=decay(b.beta, gamma) + db)
     return out
 
 

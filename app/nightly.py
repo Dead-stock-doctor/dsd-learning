@@ -215,7 +215,7 @@ async def update_posteriors(outcomes: list[Outcome], credit: dict[str, float | N
     else:
         deltas = maths.replay_best_deltas(replay_items(outcomes, credit))
     current = await memory.get_posteriors(sorted(deltas))
-    await memory.put_posteriors(maths.apply_deltas(current, deltas))
+    await memory.put_posteriors(maths.apply_deltas(current, deltas, settings.posterior_decay))
     return len(deltas)
 
 

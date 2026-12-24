@@ -181,3 +181,10 @@ def test_lesson_verdict_within_tolerance_of_best_allowed():
     assert maths.lesson_verdict(0.2, rec, allowed) is True     # 990 >= 1040 x 0.95
     assert maths.lesson_verdict(0.1, rec, allowed) is False
     assert maths.lesson_verdict(0.5, rec, allowed) is None     # no replay for that arm
+
+
+def test_apply_deltas_decays_old_evidence_first():
+    new = maths.apply_deltas({"k": Beta(alpha=11, beta=3)}, {"k": (2.0, 0.0), "fresh": (0.0, 2.0)}, gamma=0.5)
+    assert new["k"] == Beta(alpha=8, beta=2)          # 1 + .5*10 + 2, 1 + .5*2
+    assert new["fresh"] == Beta(alpha=1, beta=3)      # unknown keys start at the prior
+    assert maths.apply_deltas({"k": Beta(alpha=11, beta=3)}, {"k": (2.0, 0.0)})["k"] == Beta(alpha=13, beta=3)
