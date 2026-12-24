@@ -16,10 +16,10 @@ def test_posterior_deltas_use_each_actions_key():
     outs = [{"units_sold": 30, "units_wasted": 10, "actions": [act(0.2), act(None), act(0.3, hours=3)]},
             {"units_sold": 0, "units_wasted": 0, "actions": [act(0.2)]}]
     d = maths.posterior_deltas(outs)
-    assert d == {"dairy:6-12:20": (pytest.approx(3.75), pytest.approx(1.25)),
-                 "dairy:0-6:30": (pytest.approx(3.75), pytest.approx(1.25))}
+    assert d == {"dairy:6-12:20": (pytest.approx(1.5), pytest.approx(0.5)),   # POSTERIOR_STEP 2 x sold .75
+                 "dairy:0-6:30": (pytest.approx(1.5), pytest.approx(0.5))}
     new = maths.apply_deltas({"dairy:6-12:20": Beta(alpha=2, beta=2)}, d)
-    assert new["dairy:6-12:20"] == Beta(alpha=5.75, beta=3.25) and new["dairy:0-6:30"] == Beta(alpha=4.75, beta=2.25)
+    assert new["dairy:6-12:20"] == Beta(alpha=3.5, beta=2.5) and new["dairy:0-6:30"] == Beta(alpha=2.5, beta=1.5)
 
 
 def test_snap_arm():
@@ -113,7 +113,7 @@ async def test_curator_corroborates_only_lessons_from_earlier_nights(monkeypatch
 
 def test_replay_best_deltas_credit_best_and_charge_the_arm_used():
     d = maths.replay_best_deltas([("dairy", "6-12", 0.0, 0.3), ("dairy", "6-12", 0.3, 0.3), ("bakery", "0-6", None, 0.2)])
-    assert d == {"dairy:6-12:30": (10.0, 0.0), "dairy:6-12:0": (0.0, 5.0), "bakery:0-6:20": (5.0, 0.0)}
+    assert d == {"dairy:6-12:30": (4.0, 0.0), "dairy:6-12:0": (0.0, 2.0), "bakery:0-6:20": (2.0, 0.0)}
 
 
 def test_credit_arms_and_items():
@@ -135,3 +135,12 @@ def test_credit_arms_and_items():
     items = replay_items([out("BETTER", [shelf, bundle]), out("BEST", []), out("UNKNOWN", [shelf])], credit)
     # last shelf markdown sets the arm used and the bucket; a bundle's discount is not an arm; UNKNOWN skipped
     assert items == [("dairy", "0-6", 0.1, 0.3)]
+
+
+def test_lesson_verdict_within_tolerance_of_best_allowed():
+    rec = {0.0: 700, 0.1: 918, 0.2: 990, 0.3: 1040, 0.4: 1080}
+    allowed = [0.0, 0.1, 0.2, 0.3]
+    assert maths.lesson_verdict(0.3, rec, allowed) is True     # the best allowed (40% is blocked)
+    assert maths.lesson_verdict(0.2, rec, allowed) is True     # 990 >= 1040 x 0.95
+    assert maths.lesson_verdict(0.1, rec, allowed) is False
+    assert maths.lesson_verdict(0.5, rec, allowed) is None     # no replay for that arm

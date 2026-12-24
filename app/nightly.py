@@ -117,25 +117,32 @@ async def curate(drafts: list[critic.LessonDraft], situations: dict[str, str]) -
     return {"created": created, "merged": merged}
 
 
-async def send_feedback(sim_day: int, outcomes: list[Outcome], regrets: dict[str, BatchRegret],
-                        learning_on: bool) -> dict:
+async def send_feedback(outcomes: list[Outcome], regrets: dict[str, BatchRegret],
+                        allowed: dict[str, list[float]]) -> dict:
+    """Each lesson cited by a shelf-price markdown is judged by replay on that batch: success if the arm it led
+    to earned within FEEDBACK_TOLERANCE of the best allowed arm (no regret at all is a success). Comparing with an
+    earlier batch on another day, as before, mostly measured the weather."""
     sent = {"success": 0, "failure": 0, "skipped": 0}
-    async with Session() as s:
-        for o in outcomes:
-            lesson_ids = sorted({lid for a in o.actions for lid in a.get("lesson_ids") or []})
-            if not lesson_ids:
-                continue
-            prev = (await s.scalars(
-                select(BatchRegret).where(BatchRegret.learning_on == learning_on, BatchRegret.category == o.category,
-                                          BatchRegret.bucket == o.bucket, BatchRegret.sim_day < sim_day)
-                .order_by(BatchRegret.sim_day.desc(), BatchRegret.batch_id.desc()).limit(1))).first()
-            if prev is None:
-                sent["skipped"] += len(lesson_ids)
-                continue
-            ok = regrets[o.batch_id].regret < prev.regret
-            for lid in lesson_ids:
-                if await memory.feedback(lid, ok):
-                    sent["success" if ok else "failure"] += 1
+    for o in outcomes:
+        verdicts: dict[str, bool | None] = {}
+        for a in o.actions:
+            arm = maths.snap_arm(a.get("discount")) if a.get("agent") == "shelf_price" else None
+            for lid in a.get("lesson_ids") or []:
+                r = regrets.get(o.batch_id)
+                if arm is None or r is None:
+                    verdicts.setdefault(lid, None)
+                elif r.regret <= 0:
+                    verdicts[lid] = True
+                elif o.batch_id in allowed:
+                    rec = {float(k): v for k, v in r.recovery_by_arm.items()}
+                    verdicts[lid] = maths.lesson_verdict(arm, rec, allowed[o.batch_id])
+                else:
+                    verdicts.setdefault(lid, None)
+        for lid, ok in sorted(verdicts.items()):
+            if ok is None:
+                sent["skipped"] += 1
+            elif await memory.feedback(lid, ok):
+                sent["success" if ok else "failure"] += 1
     return sent
 
 
@@ -208,7 +215,7 @@ async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret
                      for lv in await memory.lessons(cat)]
     drafts, source = await critic.critique(batches, existing, run_id)
     return {"critic": source, "lessons": await curate(drafts, situations),
-            "feedback": await send_feedback(sim_day, outcomes, by_id, learning_on),
+            "feedback": await send_feedback(outcomes, by_id, allowed),
             "posterior_keys": await update_posteriors(outcomes, credit_arms(regrets, allowed))}
 
 

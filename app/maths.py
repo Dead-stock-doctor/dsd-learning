@@ -3,7 +3,8 @@ from collections import defaultdict
 
 from dsd_contracts import ARMS, Beta, expiry_bucket, posterior_key
 
-POSTERIOR_STEP = 5.0
+POSTERIOR_STEP = 2.0  # was 5 (brief): one unusual night swung the bandit too hard
+FEEDBACK_TOLERANCE = 0.05  # a cited arm within 5% of the best allowed replayed recovery counts as a success
 TOP_REGRET_BATCHES = 3
 MAX_LESSONS = 3
 DEDUP_SIMILARITY = 0.90
@@ -46,6 +47,15 @@ def replay_best_deltas(items: list[tuple[str, str, float | None, float]]) -> dic
         if used is not None and abs(used - credit) > 1e-9:
             deltas[posterior_key(category, bucket, used)][1] += POSTERIOR_STEP
     return {k: (v[0], v[1]) for k, v in deltas.items()}
+
+
+def lesson_verdict(arm: float, recovery_by_arm: dict[float, float], allowed: list[float]) -> bool | None:
+    """Did the arm a lesson led to earn (nearly) as much as the best allowed arm, by replay? None: unknown."""
+    found = best_allowed(recovery_by_arm, allowed)
+    got = next((v for a, v in recovery_by_arm.items() if abs(a - arm) <= 1e-9), None)
+    if found is None or got is None:
+        return None
+    return got >= found[1] * (1 - FEEDBACK_TOLERANCE)
 
 
 def apply_deltas(current: dict[str, Beta], deltas: dict[str, tuple[float, float]]) -> dict[str, Beta]:
