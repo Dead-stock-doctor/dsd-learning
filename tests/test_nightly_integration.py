@@ -54,9 +54,9 @@ def test_nightly_lessons_posteriors_regret_then_idempotent(client, fakes):
     assert lesson["status"] == "candidate" and lesson["evidence"].count("regret") == 3
     # replay-best: 30% (best allowed: Rs 42 >= cost 38) is credited for all 3 batches; the arms used are not
     assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10", "dairy:6-12:30"}
-    assert mem.posteriors["dairy:6-12:30"] == {"alpha": 16.0, "beta": 1.0}
-    assert mem.posteriors["dairy:6-12:0"] == {"alpha": 1.0, "beta": 11.0}
-    assert mem.posteriors["dairy:6-12:10"] == {"alpha": 1.0, "beta": 6.0}
+    assert mem.posteriors["dairy:6-12:30"] == {"alpha": 7.0, "beta": 1.0}   # POSTERIOR_STEP 2, three batches
+    assert mem.posteriors["dairy:6-12:0"] == {"alpha": 1.0, "beta": 5.0}
+    assert mem.posteriors["dairy:6-12:10"] == {"alpha": 1.0, "beta": 3.0}
     regret = client.get("/regret/1").json()
     assert regret[0]["best_arm"] == 0.3 and regret[0]["regret"] == pytest.approx(recovery(0.3) - 60 * 12)
     [point] = [A.CurvePoint.model_validate(p) for p in client.get("/curve").json()]
@@ -84,11 +84,33 @@ def test_learning_off_stores_regret_only(client, fakes):
     assert client.get("/curve").json() == [{"sim_day": 1, "regret_on": None, "regret_off": recovery(0.3) - 720.0}]
 
 
-def test_feedback_skipped_without_earlier_regret(client, fakes):
+def stored_lesson(lid: str) -> dict:
+    from app.embeddings import hash_embed
+    return {"embedding": hash_embed(f"other lesson {lid}"), "lesson_id": lid, "situation": SITUATION, "advice": "When x, y", "evidence": "e", "category": "dairy",
+            "suggested_discount": 0.3, "alpha": 1.0, "beta": 1.0, "status": "active", "times_used": 0}
+
+
+def test_feedback_judges_cited_lessons_by_replay(client, fakes):
+    """30% is the best allowed arm (Rs 1512): a lesson that led there succeeds; 20% (Rs 1344, 11% short) fails."""
     mem, _ = fakes
-    post_outcome(client, outcome(1, "B", 0.3, lesson_ids=["L-unknown"]))
+    for lid in ("GOOD", "BAD"):
+        mem.lessons[lid] = stored_lesson(lid)
+    post_outcome(client, outcome(1, "B1", 0.3, lesson_ids=["GOOD"]))
+    post_outcome(client, outcome(1, "B2", 0.2, lesson_ids=["BAD"]))
     client.post("/nightly/1")
-    assert client.get("/nightly/1").json()["summary"]["feedback"]["skipped"] == 1 and mem.feedback == []
+    assert sorted(mem.feedback) == [("BAD", False), ("GOOD", True)]
+    assert client.get("/nightly/1").json()["summary"]["feedback"] == {"success": 1, "failure": 1, "skipped": 0}
+
+
+def test_feedback_skips_a_lesson_cited_only_by_a_bundle(client, fakes):
+    mem, _ = fakes
+    mem.lessons["L"] = stored_lesson("L")
+    o = outcome(1, "B", 0.0)
+    o.actions = [o.actions[0].model_copy(update={"agent": "bundle", "action": "bundle", "discount": 0.0968,
+                                                  "lesson_ids": ["L"]})]
+    post_outcome(client, o)
+    client.post("/nightly/1")
+    assert mem.feedback == [] and client.get("/nightly/1").json()["summary"]["feedback"]["skipped"] == 1
 
 
 def test_simulator_failure_releases_claim(client, fakes, monkeypatch):
@@ -113,4 +135,4 @@ def test_sell_through_mode_keeps_the_briefs_update(client, fakes, monkeypatch):
         post_outcome(client, outcome(1, f"D1-B{i}", arm))
     close_day(client, 1)
     assert set(mem.posteriors) == {"dairy:6-12:0", "dairy:6-12:10"}
-    assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 5 * 12 / 40)
+    assert mem.posteriors["dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 2 * 12 / 40)
