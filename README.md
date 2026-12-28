@@ -21,6 +21,9 @@ The job is idempotent per `(sim_day, learning_on)`:
 4. **Feedback** — each cited lesson: success if the batch's regret < the latest earlier regret in its category and bucket.
 5. **Posteriors** — `replay_best` (default): the best allowed replayed arm gets `α += 5`, the arm used, if another,
    `β += 5`. `POSTERIOR_UPDATE=sell_through`: `α += 5·sold`, `β += 5·(1 − sold)` per action. One `PUT /posteriors`.
+   **Sell-through rates** (`st:` keys, for the agents' rupee forecasts): per arm, shelf units sold / units left when the
+   last markdown started. The day's `sale.completed` events separate those units from earlier, offer and café sales,
+   which `/replay` adds together. A batch whose events do not add up to its outcome is skipped.
 6. **Curve** — `learning.daily_regret`, written last, so a curve point means the night is complete.
 
 With learning off (`LEARNING_ENABLED=false` or `POST /mode`), only regret and the curve are stored.

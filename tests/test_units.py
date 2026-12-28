@@ -208,8 +208,45 @@ def test_replay_from_hour_is_the_hour_after_the_last_same_day_markdown():
     assert maths.replay_from_hour(1, [], exp, 22) is None
 
 
-def test_sell_through_deltas_are_shares_of_the_batch_by_arm():
-    d = maths.sell_through_deltas([("dairy", "6-12", 40, 60.0, {0.0: 1200.0, 0.5: 1500.0})])
-    assert d["st:dairy:6-12:0"] == (pytest.approx(1.0), pytest.approx(1.0))   # 1200 / 2400 = half sold, step 2
-    assert d["st:dairy:6-12:50"] == (pytest.approx(2.0), pytest.approx(0.0))  # 1500 / 1200 -> capped at all sold
-    assert maths.sell_through_deltas([("dairy", "6-12", 0, 60.0, {0.0: 10.0})]) == {}
+def test_sell_through_deltas_are_shares_of_the_units_left_by_arm():
+    d = maths.sell_through_deltas([("dairy", "6-12", 40, {0.0: 20, 0.5: 40})])
+    assert d["st:dairy:6-12:0"] == (pytest.approx(1.0), pytest.approx(1.0))   # half sold, step 2
+    assert d["st:dairy:6-12:50"] == (pytest.approx(2.0), pytest.approx(0.0))
+    assert maths.sell_through_deltas([("dairy", "6-12", 0, {0.0: 0})]) == {}
+
+
+def test_units_sold_before_the_markdown_do_not_count_for_the_arm():
+    # 40 units at Rs 60: 20 sell at full price, then a 50% markdown at 18:00 sells none. Replay still says Rs 1200.
+    before = [(10, 12, 60.0, "shelf"), (17, 8, 60.0, "shelf")]
+    left, sold = maths.shelf_units_by_arm(40, 60.0, {0.5: 1200.0, 0.3: 1200.0 + 5 * 42.0}, before, from_hour=18)
+    assert (left, sold) == (20, {0.5: 0, 0.3: 5})
+    d = maths.sell_through_deltas([("dairy", "6-12", left, sold)])
+    assert d["st:dairy:6-12:50"] == (pytest.approx(0.0), pytest.approx(2.0))
+
+
+def test_earlier_sales_below_the_arm_price_do_not_lower_its_share():
+    # 20 sold at Rs 30 in the morning; at full price the 20 left all sell. The old share was 1800 / 2400.
+    assert maths.shelf_units_by_arm(40, 60.0, {0.0: 600.0 + 1200.0}, [(9, 20, 30.0, "shelf")], 12) == (20, {0.0: 20})
+
+
+def test_offer_and_cafe_sales_do_not_count_as_shelf_sales():
+    # Before 12:00 a café takes 10 at Rs 40; after it members take 4 at Rs 45 while the shelf sells 6 at Rs 48.
+    real = [(10, 10, 40.0, "b2b"), (14, 6, 48.0, "shelf"), (15, 4, 45.0, "offer")]
+    assert maths.shelf_units_by_arm(40, 60.0, {0.2: 400 + 180 + 6 * 48.0}, real, 12) == (30, {0.2: 6})
+
+
+def test_offers_that_replay_dropped_because_the_shelf_sold_out():
+    # 10 left at 12:00 and 4 offer units at Rs 45. At 50% off the shelf takes 9 first, so replay keeps 1 offer unit.
+    real = [(9, 30, 60.0, "shelf"), (13, 1, 45.0, "offer"), (15, 3, 45.0, "offer")]
+    assert maths.shelf_units_by_arm(40, 60.0, {0.5: 1800 + 45 + 9 * 30.0}, real, 12) == (10, {0.5: 9})
+
+
+def test_replay_figures_that_fit_no_whole_units_teach_nothing():
+    assert maths.shelf_units_by_arm(40, 60.0, {0.0: 1234.5}, [], None) == (40, {})
+    assert maths.shelf_units_by_arm(20, 60.0, {0.0: 1200.0}, [(9, 20, 60.0, "shelf")], 12) == (0, {})  # none left
+
+
+def test_sale_event_keys_give_day_and_hour():
+    from app.clients.sales import parse_key
+    assert parse_key("day-3:B-PASTA-001:shelf:10") == (3, 10)
+    assert parse_key("day-2:B-SPINACH-001:offer:d2h18-B-SPINACH-001-37423c4c63-o:45") == (2, 21)

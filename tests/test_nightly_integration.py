@@ -159,9 +159,18 @@ def test_replay_from_opening_when_turned_off(client, fakes, monkeypatch):
     assert sim.from_hours == {"B": None}
 
 
-def test_nightly_learns_sell_through_rates_for_every_arm(client, fakes):
+def sales_of(monkeypatch, by_batch):
+    from app.clients import sales
+
+    async def of_day(sim_day):
+        return None if by_batch is None else {b: [sales.SoldUnits(*x) for x in s] for b, s in by_batch.items()}
+    monkeypatch.setattr(sales, "of_day", of_day)
+
+
+def test_nightly_learns_sell_through_rates_for_every_arm(client, fakes, monkeypatch):
     mem, _ = fakes
     post_outcome(client, outcome(1, "B", 0.3))
+    sales_of(monkeypatch, {"B": [(12, 36, 42.0, "shelf")]})
     client.post("/nightly/1")
     st = {k: v for k, v in mem.posteriors.items() if k.startswith("st:")}
     assert len(st) == 6                                                  # every replayed arm
@@ -169,3 +178,13 @@ def test_nightly_learns_sell_through_rates_for_every_arm(client, fakes):
     assert st["st:dairy:6-12:0"]["alpha"] == pytest.approx(1 + 2 * 0.3)
     assert st["st:dairy:6-12:50"] == {"alpha": 3.0, "beta": 1.0}
     assert client.get("/nightly/1").json()["summary"]["sell_through_keys"] == 6
+
+
+@pytest.mark.parametrize("known", [None, {}, {"B": [(12, 35, 42.0, "shelf")]}])
+def test_no_sell_through_rates_when_sales_are_unknown_or_incomplete(client, fakes, monkeypatch, known):
+    mem, _ = fakes
+    post_outcome(client, outcome(1, "B", 0.3))                           # 36 sold
+    sales_of(monkeypatch, known)
+    client.post("/nightly/1")
+    assert not [k for k in mem.posteriors if k.startswith("st:")]
+    assert "dairy:6-12:30" in mem.posteriors                             # the rest of the night still ran

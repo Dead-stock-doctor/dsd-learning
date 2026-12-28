@@ -58,24 +58,51 @@ def lesson_verdict(arm: float, recovery_by_arm: dict[float, float], allowed: lis
     return got >= found[1] * (1 - FEEDBACK_TOLERANCE)
 
 
-SELL_THROUGH_PREFIX = "st:"  # memory keys "st:dairy:6-12:30": share of a batch that sells at that arm, by replay
+SELL_THROUGH_PREFIX = "st:"  # memory keys "st:dairy:6-12:30": share of the units left that sell at that arm, by replay
 
 
 def sell_through_key(category: str, bucket: str, arm: float) -> str:
     return SELL_THROUGH_PREFIX + posterior_key(category, bucket, arm)
 
 
-def sell_through_deltas(items: list[tuple[str, str, int, float, dict[float, float]]]) -> dict[str, tuple[float, float]]:
-    """items: (category, bucket, units, list_price, {arm: replayed recovery}). Each arm's share of the batch that
-    would have sold, recovery / (units x list_price x (1 - arm)), capped to [0, 1], adds POSTERIOR_STEP x share to
-    alpha and the rest to beta. Unlike the replay_best posteriors (how often an arm was best), these are rupee
-    forecasts: expected recovery = mean x units x price."""
-    deltas: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
-    for category, bucket, units, list_price, rec in items:
-        if units <= 0 or list_price <= 0:
+def shelf_units_by_arm(units: int, list_price: float, recovery_by_arm: dict[float, float],
+                       sales: list[tuple[int, int, float, str]], from_hour: int | None) -> tuple[int, dict[float, int]]:
+    """(units left when the replayed price starts, {arm: how many of them the shelf sells at that arm}).
+
+    /replay returns one rupee figure per arm that also holds the real sales before from_hour and the offer and café
+    sales after it (D45, D46). sales: the day's real ones as (hour, units, price, channel), by hour. Taking them out
+    leaves shelf units x the arm's price. When an arm sells the batch out early, replay drops the latest offer units,
+    so those are tried as dropped one by one. An arm whose figure fits no whole number of units is left out."""
+    start = from_hour or 0
+    before = [x for x in sales if x[0] < start]
+    left = units - sum(x[1] for x in before)
+    earned = sum(x[1] * x[2] for x in before)
+    offers = [x[2] for x in sales if x[0] >= start and x[3] in ("offer", "b2b") for _ in range(x[1])]
+    out: dict[float, int] = {}
+    for arm, recovery in recovery_by_arm.items():
+        price = round(list_price * (1 - arm), 2)
+        if left <= 0 or price <= 0:
             continue
-        for arm, recovery in rec.items():
-            share = min(max(recovery / (units * list_price * (1 - arm)), 0.0), 1.0)
+        for kept in range(len(offers), -1, -1):
+            rupees = recovery - earned - sum(offers[:kept])
+            n = round(rupees / price)
+            fits = n + kept <= left if kept == len(offers) else n + kept == left
+            if n >= 0 and fits and abs(rupees - n * price) < 0.02:
+                out[arm] = n
+                break
+    return left, out
+
+
+def sell_through_deltas(items: list[tuple[str, str, int, dict[float, int]]]) -> dict[str, tuple[float, float]]:
+    """items: (category, bucket, units left at the decision, {arm: units the shelf sells at that arm}). Each arm's
+    share of the units left adds POSTERIOR_STEP x share to alpha and the rest to beta. Unlike the replay_best
+    posteriors (how often an arm was best), these are rupee forecasts: expected recovery = mean x units x price."""
+    deltas: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for category, bucket, left, sold in items:
+        if left <= 0:
+            continue
+        for arm, n in sold.items():
+            share = min(max(n / left, 0.0), 1.0)
             d = deltas[sell_through_key(category, bucket, arm)]
             d[0] += POSTERIOR_STEP * share
             d[1] += POSTERIOR_STEP * (1 - share)

@@ -9,7 +9,7 @@ from dsd_contracts import ARMS, Batch, DayContext, OutcomeRecorded, expiry_bucke
 from dsd_contracts import api as A
 
 from . import critic, maths
-from .clients import inventory, memory, simulator
+from .clients import inventory, memory, sales, simulator
 from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session
 from .embeddings import embed
 from .settings import settings
@@ -236,16 +236,27 @@ def decision_bucket(o: Outcome) -> str:
     return expiry_bucket(shelf[-1]["hours_to_expiry"] if shelf else o.hours_to_expiry)
 
 
-async def update_sell_through(outcomes: list[Outcome], regrets: list[BatchRegret]) -> int:
-    """Per-arm sell-through rates from tonight's replay, for agents' rupee forecasts (expected_recovery)."""
+async def update_sell_through(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret]) -> int:
+    """Per-arm sell-through rates from tonight's replay, for agents' rupee forecasts (expected_recovery): of the units
+    left when the last markdown started, the share the shelf sells. Skips a batch whose sale events are incomplete."""
+    sold_today = await sales.of_day(sim_day)
+    if sold_today is None:
+        return 0
     by_id, items = {r.batch_id: r for r in regrets}, []
     for o in outcomes:
         r = by_id.get(o.batch_id)
         rec = await inventory.batch(o.batch_id) if r else None
         if r is None or rec is None:
             continue
-        items.append((o.category, decision_bucket(o), o.units_sold + o.units_wasted, rec.list_price,
-                      {float(k): v for k, v in r.recovery_by_arm.items()}))
+        sold = sold_today.get(o.batch_id, [])
+        if sum(x.units for x in sold) != o.units_sold:
+            log.warning(f"sell-through: {o.batch_id} sold {o.units_sold} but its events differ; skipped")
+            continue
+        start = (maths.replay_from_hour(sim_day, o.actions, rec.expires_at, CLOSE_HOUR)
+                 if settings.replay_from_decision else None)
+        left, by_arm = maths.shelf_units_by_arm(o.units_sold + o.units_wasted, rec.list_price,
+                                                {float(k): v for k, v in r.recovery_by_arm.items()}, sold, start)
+        items.append((o.category, decision_bucket(o), left, by_arm))
     deltas = maths.sell_through_deltas(items)
     if deltas:
         current = await memory.get_posteriors(sorted(deltas))
@@ -284,7 +295,7 @@ async def learn(sim_day: int, outcomes: list[Outcome], regrets: list[BatchRegret
     return {"critic": source, "lessons": await curate(drafts, situations),
             "feedback": await send_feedback(outcomes, by_id, allowed),
             "posterior_keys": await update_posteriors(outcomes, credit_arms(regrets, allowed)),
-            "sell_through_keys": await update_sell_through(outcomes, regrets)}
+            "sell_through_keys": await update_sell_through(sim_day, outcomes, regrets)}
 
 
 async def run(sim_day: int, learning_on: bool) -> A.NightlyResult:
