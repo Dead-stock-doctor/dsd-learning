@@ -5,7 +5,7 @@ from typing import NamedTuple
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError
 
-from dsd_contracts import SaleCompleted, from_stream, payload_of, stream_name
+from dsd_contracts import SaleCompleted, from_stream, parse_day_key, payload_of, stream_name
 
 from ..settings import settings
 
@@ -22,8 +22,7 @@ class SoldUnits(NamedTuple):
 def parse_key(key: str) -> tuple[int, int]:
     """(day, hour) from inventory's key: 'day-3:<batch>:shelf:10' ends in the hour of the day, and other channels,
     'day-3:<batch>:offer:<proposal>:58', in the hour since day 1."""
-    parts = key.split(":")
-    return int(parts[0].removeprefix("day-")), int(parts[-1]) % 24
+    return parse_day_key(key)  # the contract's format (D51); ValueError for any other key
 
 
 async def of_day(sim_day: int) -> dict[str, list[SoldUnits]] | None:
