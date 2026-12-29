@@ -10,6 +10,8 @@ import logging
 
 from pydantic import BaseModel, Field
 
+from dsd_common.metrics import record_llm
+
 from . import maths
 from .maths import MAX_LESSONS
 from .settings import settings
@@ -101,7 +103,11 @@ async def critique(batches: list[dict], existing: list[dict], run_id: str) -> tu
             res = await asyncio.wait_for(_structured_llm().ainvoke(
                 [("system", SYSTEM), ("human", json.dumps(payload, default=str))],
                 config=trace_config(run_id, "learning_critic")), timeout=LLM_TIMEOUT_S)
+            record_llm("learning_critic", "ok")
             return _clean(res.lessons, batches), "llm"
         except Exception as e:
             log.warning(f"critic LLM failed ({type(e).__name__}: {e}); rule-based critic", extra={"run_id": run_id})
+            record_llm("learning_critic", "fallback")
+    else:
+        record_llm("learning_critic", "unconfigured")
     return _clean(rule_based(batches), batches), "rules"
