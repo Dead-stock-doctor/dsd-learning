@@ -23,6 +23,14 @@ async def lessons(category: str) -> list[A.LessonView]:
                 if lv.status != "retired" and lv.category in (category, None)]
 
 
+async def all_lessons() -> list[A.LessonView]:
+    """Every lesson, retired ones too (post-mortems name what a night wrote, whatever became of it)."""
+    async with _c() as c:
+        r = await c.get("/lessons")
+        r.raise_for_status()
+        return [A.LessonView.model_validate(x) for x in r.json()]
+
+
 async def nearest(embedding: list[float], category: str | None, k: int = 20) -> list[dict]:
     async with _c() as c:
         r = await c.post("/lessons/nearest", json={"embedding": embedding, "k": k, "category": category})
