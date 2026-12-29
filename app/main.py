@@ -8,8 +8,9 @@ from sqlalchemy import delete, select
 from dsd_contracts import Event, OutcomeRecorded, payload_of
 from dsd_contracts import api as A
 
-from . import nightly
+from . import maths, nightly
 from .bus import Consumer
+from .clients import memory
 from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session, engine
 from .logging_setup import setup_logging
 from .settings import settings
@@ -73,6 +74,78 @@ async def curve() -> list[A.CurvePoint]:
         days.setdefault(r.sim_day, {"regret_on": None, "regret_off": None})[
             "regret_on" if r.learning_on else "regret_off"] = round(r.total_regret, 2)
     return [A.CurvePoint(sim_day=d, **v) for d, v in sorted(days.items())]
+
+
+@app.get("/runs", response_model=list[A.LearningRun])
+async def runs() -> list[A.LearningRun]:
+    """The finished nights per learning mode (D58): what the Experiments page lists beside the curve."""
+    async with Session() as s:
+        rows = (await s.scalars(select(DailyRegret).order_by(DailyRegret.sim_day))).all()
+    out = []
+    for on in (False, True):
+        mine = [r for r in rows if r.learning_on is on]
+        if mine:
+            total = sum(r.total_regret for r in mine)
+            out.append(A.LearningRun(learning_on=on, first_day=mine[0].sim_day, last_day=mine[-1].sim_day,
+                                     days=len(mine), total_regret=round(total, 2),
+                                     mean_regret=round(total / len(mine), 2)))
+    return out
+
+
+def chosen_arm(o: Outcome | None) -> float | None:
+    """The day's last shelf-price markdown, as an arm."""
+    shelf = [a for a in (o.actions if o else []) if a.get("agent") == "shelf_price"
+             and maths.snap_arm(a.get("discount")) is not None]
+    return maths.snap_arm(shelf[-1]["discount"]) if shelf else None
+
+
+async def lesson_details(created: list[str], merged: list[str]) -> list[A.PostMortemLesson]:
+    ids = [(lid, "created") for lid in created] + [(lid, "merged") for lid in dict.fromkeys(merged) if lid not in created]
+    if not ids:
+        return []
+    try:
+        known = {lv.lesson_id: lv for lv in await memory.all_lessons()}
+    except Exception as e:  # memory down: still show the ids
+        log.warning(f"post-mortem: memory unavailable ({type(e).__name__})")
+        known = {}
+    out = []
+    for lid, how in ids:
+        lv = known.get(lid)
+        extra = lv.model_dump(include={"situation", "advice", "suggested_discount", "status"}) if lv else {}
+        out.append(A.PostMortemLesson(lesson_id=lid, outcome=how, **extra))
+    return out
+
+
+@app.get("/postmortems/{sim_day}", response_model=A.PostMortem)
+async def postmortem(sim_day: int, learning: bool | None = None) -> A.PostMortem:
+    """One night (D58): the day's regret in both modes, its 3 worst batches and the critic's lessons. Without
+    `learning`, the run with learning on when that night is done, else the one with learning off."""
+    async with Session() as s:
+        nights = {r.learning_on: r for r in (await s.scalars(select(NightlyRun).where(
+            NightlyRun.sim_day == sim_day, NightlyRun.status == "done"))).all()}
+        totals = {r.learning_on: r.total_regret for r in (await s.scalars(select(DailyRegret).where(
+            DailyRegret.sim_day == sim_day))).all()}
+        on = learning if learning is not None else (True in nights or False not in nights)
+        night = nights.get(on)
+        if night is None:
+            raise HTTPException(404, f"no finished night for day {sim_day} with learning {'on' if on else 'off'}")
+        worst = (await s.scalars(select(BatchRegret).where(BatchRegret.sim_day == sim_day,
+                                                           BatchRegret.learning_on == on)
+                                 .order_by(BatchRegret.regret.desc(), BatchRegret.batch_id).limit(3))).all()
+        outcomes = {o.batch_id: o for o in (await s.scalars(select(Outcome).where(
+            Outcome.sim_day == sim_day, Outcome.learning_on == on,
+            Outcome.batch_id.in_([w.batch_id for w in worst])))).all()}
+    summary = night.summary or {}
+    found = summary.get("lessons") or {}
+    rounded = {k: round(v, 2) for k, v in totals.items()}
+    return A.PostMortem(
+        sim_day=sim_day, learning_on=on, regret_on=rounded.get(True), regret_off=rounded.get(False),
+        batches=int(summary.get("batches", 0)), critic=summary.get("critic") if on else None,
+        worst_batches=[A.PostMortemBatch(batch_id=w.batch_id, category=w.category, bucket=w.bucket,
+                                         actual=round(w.actual, 2), best=round(w.best, 2),
+                                         regret=round(w.regret, 2), best_arm=w.best_arm,
+                                         chosen_arm=chosen_arm(outcomes.get(w.batch_id))) for w in worst],
+        lessons=await lesson_details(found.get("created", []), found.get("merged", [])))
 
 
 @app.post("/mode", response_model=A.ModeIn)

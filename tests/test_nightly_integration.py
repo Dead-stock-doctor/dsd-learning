@@ -188,3 +188,43 @@ def test_no_sell_through_rates_when_sales_are_unknown_or_incomplete(client, fake
     client.post("/nightly/1")
     assert not [k for k in mem.posteriors if k.startswith("st:")]
     assert "dairy:6-12:30" in mem.posteriors                             # the rest of the night still ran
+
+
+def test_postmortem_names_the_worst_batches_and_the_nights_lessons(client, fakes):
+    """D58: regret in both modes, the 3 worst batches with the arm used and the best one, the critic's lessons."""
+    mem, _ = fakes
+    for i, arm in enumerate([0.0, 0.0, 0.1, 0.3]):
+        post_outcome(client, outcome(1, f"D1-B{i}", arm))
+    client.post("/nightly/1")
+    pm = A.PostMortem.model_validate(client.get("/postmortems/1").json())
+    assert pm.learning_on is True and pm.batches == 4 and pm.critic == "rules"
+    assert pm.regret_on == pytest.approx(2 * (recovery(0.3) - 720.0) + recovery(0.3) - recovery(0.1), abs=0.01)
+    assert pm.regret_off is None
+    assert [b.batch_id for b in pm.worst_batches] == ["D1-B0", "D1-B1", "D1-B2"]
+    assert [(b.chosen_arm, b.best_arm) for b in pm.worst_batches] == [(0.0, 0.3), (0.0, 0.3), (0.1, 0.3)]
+    [lesson] = mem.lessons.values()
+    assert [(x.lesson_id, x.outcome, x.situation, x.suggested_discount, x.status) for x in pm.lessons] == [
+        (lesson["lesson_id"], "created", SITUATION, 0.3, "candidate")]
+
+    # the same day with learning off: regret only, and both values side by side
+    client.post("/mode", json={"learning": False})
+    post_outcome(client, outcome(1, "D1-B0", 0.0))
+    client.post("/nightly/1")
+    off = A.PostMortem.model_validate(client.get("/postmortems/1", params={"learning": False}).json())
+    assert off.learning_on is False and off.critic is None and off.lessons == []
+    assert off.regret_off == pytest.approx(recovery(0.3) - 720.0) and off.regret_on == pm.regret_on
+    assert client.get("/postmortems/1").json()["learning_on"] is True  # on is shown first when both exist
+    assert client.get("/postmortems/2").status_code == 404
+
+    runs = [A.LearningRun.model_validate(r) for r in client.get("/runs").json()]
+    assert [(r.learning_on, r.first_day, r.last_day, r.days) for r in runs] == [(False, 1, 1, 1), (True, 1, 1, 1)]
+    assert runs[1].mean_regret == pm.regret_on
+
+
+def test_postmortem_still_answers_when_memory_lost_the_lesson(client, fakes):
+    mem, _ = fakes
+    post_outcome(client, outcome(1, "B", 0.0))
+    client.post("/nightly/1")
+    mem.lessons.clear()  # memory was reset since
+    [lesson] = client.get("/postmortems/1").json()["lessons"]
+    assert lesson["outcome"] == "created" and lesson["situation"] is None and lesson["status"] is None

@@ -34,6 +34,8 @@ With learning off (`LEARNING_ENABLED=false` or `POST /mode`), only regret and th
 |---|---|---|
 | GET | `/health` | |
 | GET | `/curve` | `list[CurvePoint {sim_day, regret_on, regret_off}]` |
+| GET | `/postmortems/{sim_day}?learning=` | `PostMortem`: regret on/off, 3 worst batches, the night's lessons (D58) |
+| GET | `/runs` | `list[LearningRun]`: days, total and mean regret per mode (D58) |
 | POST | `/mode` | `{learning}` |
 | POST | `/nightly/{sim_day}` | manual trigger → `NightlyResult {sim_day, status: done|skipped}` |
 
