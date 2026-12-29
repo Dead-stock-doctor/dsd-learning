@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import delete, select
 
+from dsd_common.metrics import REGRET, instrument, metrics_response
 from dsd_contracts import Event, OutcomeRecorded, payload_of
 from dsd_contracts import api as A
 
@@ -58,6 +59,21 @@ async def lifespan(_app):
 
 app = FastAPI(title=SERVICE, description="learning-service: nightly observer, critic, curator, curve",
               lifespan=lifespan)
+instrument(app, expose=False)
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    """Prometheus scrape; first refreshes dsd_regret_per_day from the curve table (D61)."""
+    try:
+        async with Session() as s:
+            rows = (await s.scalars(select(DailyRegret))).all()
+        REGRET.clear()
+        for r in rows:
+            REGRET.labels(sim_day=str(r.sim_day), learning="on" if r.learning_on else "off").set(r.total_regret)
+    except Exception as e:  # the database being away must not hide the other metrics
+        log.warning(f"regret gauge not refreshed: {type(e).__name__}: {e}")
+    return await metrics_response()
 
 
 @app.get("/health")

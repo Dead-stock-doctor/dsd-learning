@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 import redis.asyncio as aioredis
 from redis.exceptions import ResponseError
 
+from dsd_common.metrics import EVENTS_CONSUMED
 from dsd_contracts import Event, EventType, from_stream, stream_name
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ class Consumer:
         if not await r.sismember(seen, str(ev.event_id)):
             await self.handler(ev)  # raises -> not acked, retried from the pending list
             await r.sadd(seen, str(ev.event_id))
+            EVENTS_CONSUMED.labels(type=ev.type).inc()
         await r.xack(stream, self.group, msg_id)
 
     async def _loop(self) -> None:
