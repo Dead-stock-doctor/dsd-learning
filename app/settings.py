@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     azure_openai_api_key: str = ""
     azure_openai_api_version: str = ""
     azure_openai_chat_critic: str = "gpt-4o"
+    azure_openai_chat_mini: str = "gpt-4.1-mini"  # the What-if page's question parser (D67)
     azure_openai_embed: str = "text-embedding-3-small"
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
