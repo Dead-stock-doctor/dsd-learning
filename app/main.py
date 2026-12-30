@@ -1,17 +1,18 @@
 """learning (C, :8006): nightly observer, critic, curator, curve. Public bodies from dsd_contracts.api."""
 import asyncio
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from sqlalchemy import delete, func, select
 
 from dsd_common.metrics import REGRET, instrument, metrics_response
 from dsd_contracts import Event, OutcomeRecorded, payload_of
 from dsd_contracts import api as A
 
-from . import maths, nightly
+from . import maths, nightly, reports
 from .bus import Consumer
-from .clients import memory
+from .clients import inventory, memory
 from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session, engine
 from .logging_setup import setup_logging
 from .settings import settings
@@ -90,6 +91,38 @@ async def curve() -> list[A.CurvePoint]:
         days.setdefault(r.sim_day, {"regret_on": None, "regret_off": None})[
             "regret_on" if r.learning_on else "regret_off"] = round(r.total_regret, 2)
     return [A.CurvePoint(sim_day=d, **v) for d, v in sorted(days.items())]
+
+
+_facts: dict[str, reports.Facts] = {}  # a batch's cost and list price never change
+
+
+async def batch_facts(batch_ids: set[str]) -> dict[str, reports.Facts]:
+    missing = sorted(batch_ids - set(_facts))
+    limit = asyncio.Semaphore(8)
+
+    async def one(batch_id: str) -> None:
+        async with limit:
+            rec = await inventory.batch(batch_id)
+        if rec is not None:
+            _facts[batch_id] = reports.Facts(unit_cost=rec.unit_cost, list_price=rec.list_price)
+
+    await asyncio.gather(*(one(b) for b in missing))
+    return {b: _facts[b] for b in batch_ids if b in _facts}
+
+
+@app.get("/reports/daily", response_model=list[A.DailyReport])
+async def daily_report(first: Annotated[int, Query(alias="from", ge=1)] = 1,
+                       last: Annotated[int | None, Query(alias="to", ge=1)] = None) -> list[A.DailyReport]:
+    """Revenue, cost, margin, markdown spend, waste and money recovered against no markdown, per day and learning
+    mode (D66). Read-only; every number is a sum over finished batches of a simulated run."""
+    async with Session() as s:
+        q_out, q_reg = select(Outcome).where(Outcome.sim_day >= first), select(BatchRegret).where(
+            BatchRegret.sim_day >= first)
+        if last is not None:
+            q_out, q_reg = q_out.where(Outcome.sim_day <= last), q_reg.where(BatchRegret.sim_day <= last)
+        outcomes, regrets = (await s.scalars(q_out)).all(), (await s.scalars(q_reg)).all()
+    facts = await batch_facts({o.batch_id for o in outcomes})
+    return reports.daily(outcomes, regrets, facts)
 
 
 @app.get("/about", response_model=A.LearningAbout)

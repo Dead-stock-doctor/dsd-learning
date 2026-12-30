@@ -236,3 +236,24 @@ def test_postmortem_still_answers_when_memory_lost_the_lesson(client, fakes):
 def test_about_before_any_night_has_no_recording_date(client):
     about = A.LearningAbout.model_validate(client.get("/about").json())
     assert (about.seed, about.recorded_at) == (42, None)
+
+
+def test_daily_report_adds_up_the_nights_outcomes_and_replays(client, fakes):
+    """D66 end to end: outcomes and the 0 % replay stored by the night, unit cost from inventory."""
+    outcomes = [outcome(1, "D1-B0", 0.0), outcome(1, "D1-B1", 0.2)]
+    for o in outcomes:
+        post_outcome(client, o)
+    close_day(client, 1)
+    baseline = 2 * recovery(0.0)  # the fake simulator's replay at 0 % off, for each batch
+    [day] = client.get("/reports/daily", params={"from": 1, "to": 1}).json()
+    revenue = sum(o.revenue for o in outcomes)
+    sold = sum(o.units_sold for o in outcomes)
+    assert (day["sim_day"], day["learning_on"], day["batches"]) == (1, True, 2)
+    assert day["revenue"] == pytest.approx(revenue)
+    assert day["cost_of_goods"] == pytest.approx(sold * 38.0)
+    assert day["gross_margin"] == pytest.approx(revenue - sold * 38.0)
+    assert day["markdown_spend"] == pytest.approx(sold * 60.0 - revenue)
+    assert day["waste_value"] == pytest.approx(sum(o.units_wasted for o in outcomes) * 38.0)
+    assert day["recovered_vs_baseline"] == pytest.approx(revenue - baseline)
+    assert client.get("/reports/daily", params={"from": 2}).json() == []
+    assert client.get("/reports/daily", params={"from": 0}).status_code == 422
