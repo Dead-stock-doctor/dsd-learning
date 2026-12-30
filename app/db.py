@@ -26,6 +26,8 @@ class Outcome(Base):
     units_sold: Mapped[int] = mapped_column(Integer)
     units_wasted: Mapped[int] = mapped_column(Integer)
     actions: Mapped[list] = mapped_column(JSON)  # list of ActionRecord dicts
+    total_revenue: Mapped[float | None] = mapped_column(Float, nullable=True)  # the batch's whole life (D68)
+    total_units_sold: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

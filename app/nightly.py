@@ -26,7 +26,8 @@ async def store_outcome(o: OutcomeRecorded, learning_on: bool) -> bool:
         category, hours = (b.category, b.hours_to_expiry) if b else ("unknown", 24.0)
     row = dict(learning_on=learning_on, sim_day=o.sim_day, batch_id=o.batch_id, category=category,
                hours_to_expiry=hours, bucket=expiry_bucket(hours), revenue=o.revenue, units_sold=o.units_sold,
-               units_wasted=o.units_wasted, actions=[a.model_dump(mode="json") for a in o.actions])
+               units_wasted=o.units_wasted, actions=[a.model_dump(mode="json") for a in o.actions],
+               total_revenue=o.total_revenue, total_units_sold=o.total_units_sold)
     async with Session() as s:
         res = await s.execute(insert(Outcome).values(**row).on_conflict_do_nothing().returning(Outcome.batch_id))
         await s.commit()

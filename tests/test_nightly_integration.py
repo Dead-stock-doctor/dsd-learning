@@ -240,20 +240,23 @@ def test_about_before_any_night_has_no_recording_date(client):
 
 def test_daily_report_adds_up_the_nights_outcomes_and_replays(client, fakes):
     """D66 end to end: outcomes and the 0 % replay stored by the night, unit cost from inventory."""
-    outcomes = [outcome(1, "D1-B0", 0.0), outcome(1, "D1-B1", 0.2)]
+    # D68: each batch also sold 5 units at list price (Rs 300) on an earlier day
+    outcomes = [o.model_copy(update={"total_revenue": o.revenue + 300.0, "total_units_sold": o.units_sold + 5})
+                for o in (outcome(1, "D1-B0", 0.0), outcome(1, "D1-B1", 0.2))]
     for o in outcomes:
         post_outcome(client, o)
     close_day(client, 1)
     baseline = 2 * recovery(0.0)  # the fake simulator's replay at 0 % off, for each batch
     [day] = client.get("/reports/daily", params={"from": 1, "to": 1}).json()
-    revenue = sum(o.revenue for o in outcomes)
-    sold = sum(o.units_sold for o in outcomes)
-    assert (day["sim_day"], day["learning_on"], day["batches"]) == (1, True, 2)
+    revenue = sum(o.total_revenue for o in outcomes)
+    sold = sum(o.total_units_sold for o in outcomes)
+    assert (day["sim_day"], day["learning_on"], day["batches"], day["full_sales"]) == (1, True, 2, True)
     assert day["revenue"] == pytest.approx(revenue)
     assert day["cost_of_goods"] == pytest.approx(sold * 38.0)
     assert day["gross_margin"] == pytest.approx(revenue - sold * 38.0)
     assert day["markdown_spend"] == pytest.approx(sold * 60.0 - revenue)
     assert day["waste_value"] == pytest.approx(sum(o.units_wasted for o in outcomes) * 38.0)
-    assert day["recovered_vs_baseline"] == pytest.approx(revenue - baseline)
+    # the replay covers the last day only, so recovery compares that day's sales
+    assert day["recovered_vs_baseline"] == pytest.approx(sum(o.revenue for o in outcomes) - baseline)
     assert client.get("/reports/daily", params={"from": 2}).json() == []
     assert client.get("/reports/daily", params={"from": 0}).status_code == 422

@@ -17,8 +17,11 @@ def _r(x: float) -> float:
 
 
 def daily(outcomes: Iterable, regrets: Iterable, facts: Mapping[str, Facts]) -> list[A.DailyReport]:
-    """outcomes: rows with learning_on, sim_day, batch_id, revenue, units_sold, units_wasted.
-    regrets: rows with learning_on, sim_day, batch_id, recovery_by_arm ({"0.0": rupees, ...}).
+    """outcomes: rows with learning_on, sim_day, batch_id, revenue, units_sold, units_wasted and (D68) total_revenue,
+    total_units_sold: the batch's sales over its whole life, which the money figures use. A row without them (recorded
+    before D68) counts only its last day's sales, and its day says `full_sales: false`.
+    regrets: rows with learning_on, sim_day, batch_id, recovery_by_arm ({"0.0": rupees, ...}). The replay covers the
+    last day only, so recovered revenue compares the last day's sales with it.
     A batch whose cost is unknown is left out rather than counted at zero."""
     baseline = {(r.learning_on, r.sim_day, r.batch_id): float(r.recovery_by_arm["0.0"])
                 for r in regrets if "0.0" in r.recovery_by_arm}
@@ -29,12 +32,17 @@ def daily(outcomes: Iterable, regrets: Iterable, facts: Mapping[str, Facts]) -> 
             continue
         d = days.setdefault((o.learning_on, o.sim_day), {"batches": 0, "revenue": 0.0, "cogs": 0.0, "at_list": 0.0,
                                                           "sold": 0, "wasted": 0, "waste": 0.0, "base": 0.0,
-                                                          "replayed": True})
+                                                          "replayed": True, "last_day": 0.0, "full": True})
+        whole = getattr(o, "total_revenue", None) is not None and getattr(o, "total_units_sold", None) is not None
+        revenue = o.total_revenue if whole else o.revenue
+        sold = o.total_units_sold if whole else o.units_sold
+        d["full"] &= whole
         d["batches"] += 1
-        d["revenue"] += o.revenue
-        d["cogs"] += o.units_sold * f.unit_cost
-        d["at_list"] += o.units_sold * f.list_price
-        d["sold"] += o.units_sold
+        d["revenue"] += revenue
+        d["last_day"] += o.revenue
+        d["cogs"] += sold * f.unit_cost
+        d["at_list"] += sold * f.list_price
+        d["sold"] += sold
         d["wasted"] += o.units_wasted
         d["waste"] += o.units_wasted * f.unit_cost
         b = baseline.get((o.learning_on, o.sim_day, o.batch_id))
@@ -49,5 +57,5 @@ def daily(outcomes: Iterable, regrets: Iterable, facts: Mapping[str, Facts]) -> 
             sim_day=day, learning_on=on, batches=d["batches"], revenue=_r(d["revenue"]), cost_of_goods=_r(d["cogs"]),
             gross_margin=_r(d["revenue"] - d["cogs"]), markdown_spend=_r(d["at_list"] - d["revenue"]),
             units_sold=d["sold"], units_wasted=d["wasted"], waste_value=_r(d["waste"]), baseline_revenue=base,
-            recovered_vs_baseline=_r(d["revenue"] - d["base"]) if d["replayed"] else None))
+            recovered_vs_baseline=_r(d["last_day"] - d["base"]) if d["replayed"] else None, full_sales=d["full"]))
     return out
