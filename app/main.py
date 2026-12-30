@@ -10,7 +10,7 @@ from dsd_common.metrics import REGRET, instrument, metrics_response
 from dsd_contracts import Event, OutcomeRecorded, payload_of
 from dsd_contracts import api as A
 
-from . import maths, nightly, reports
+from . import maths, nightly, reports, whatif
 from .bus import Consumer
 from .clients import inventory, memory
 from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session, engine
@@ -203,6 +203,41 @@ async def postmortem(sim_day: int, learning: bool | None = None) -> A.PostMortem
                                          regret=round(w.regret, 2), best_arm=w.best_arm,
                                          chosen_arm=chosen_arm(outcomes.get(w.batch_id))) for w in worst],
         lessons=await lesson_details(found.get("created", []), found.get("merged", [])))
+
+
+@app.get("/outcomes", response_model=list[A.OutcomeView])
+async def outcomes(sim_day: int, learning: bool = True) -> list[A.OutcomeView]:
+    """Every batch that finished on that day (sold out or expired) in one learning mode, as recorded (D67): what the
+    What-if page compares its simulations with. Read-only."""
+    async with Session() as s:
+        rows = (await s.scalars(select(Outcome).where(Outcome.sim_day == sim_day, Outcome.learning_on == learning)
+                                .order_by(Outcome.batch_id))).all()
+    return [A.OutcomeView(learning_on=o.learning_on, sim_day=o.sim_day, batch_id=o.batch_id, category=o.category,
+                          revenue=round(o.revenue, 2), units_sold=o.units_sold, units_wasted=o.units_wasted,
+                          actions=o.actions or []) for o in rows]
+
+
+async def known_runs() -> whatif.Known:
+    """The recorded days, categories and learning-on batches the question parser may name."""
+    async with Session() as s:
+        rows = (await s.execute(select(Outcome.learning_on, Outcome.sim_day, Outcome.batch_id, Outcome.category))).all()
+    known = whatif.Known()
+    for on, day, batch_id, category in rows:
+        (known.days_on if on else known.days_off).add(day)
+        known.categories.add(category)
+        if on:
+            known.batches.setdefault(day, set()).add(batch_id)
+    return known
+
+
+@app.post("/whatif/parse", response_model=A.WhatIfParse)
+async def whatif_parse(body: A.WhatIfQuestion) -> A.WhatIfParse:
+    """The What-if page's question -> exactly one preset or form scenario, checked in code (D67). Runs nothing:
+    the page shows the result for the manager to confirm. 503 without Azure OpenAI, 502 when the model fails."""
+    try:
+        return await whatif.parse(body.question, await known_runs())
+    except whatif.Unavailable as e:
+        raise HTTPException(e.status, e.message) from None
 
 
 @app.post("/mode", response_model=A.ModeIn)
