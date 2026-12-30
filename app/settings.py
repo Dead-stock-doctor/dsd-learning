@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     env: str = "dev"
+    sim_seed: int = 42  # the simulator's seed (SIM_SEED), shown beside the curve
     log_level: str = "INFO"
     database_url: str = "postgresql+asyncpg://dsd:dsd@db:5432/dsd"
     redis_url: str = "redis://redis:6379/0"

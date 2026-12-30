@@ -3,7 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from dsd_common.metrics import REGRET, instrument, metrics_response
 from dsd_contracts import Event, OutcomeRecorded, payload_of
@@ -90,6 +90,14 @@ async def curve() -> list[A.CurvePoint]:
         days.setdefault(r.sim_day, {"regret_on": None, "regret_off": None})[
             "regret_on" if r.learning_on else "regret_off"] = round(r.total_regret, 2)
     return [A.CurvePoint(sim_day=d, **v) for d, v in sorted(days.items())]
+
+
+@app.get("/about", response_model=A.LearningAbout)
+async def about() -> A.LearningAbout:
+    """The seed and when the latest night ran, for the note beside the curve (D65)."""
+    async with Session() as s:
+        recorded = await s.scalar(select(func.max(NightlyRun.started_at)))
+    return A.LearningAbout(seed=settings.sim_seed, recorded_at=recorded)
 
 
 @app.get("/runs", response_model=list[A.LearningRun])
