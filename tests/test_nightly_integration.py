@@ -220,6 +220,9 @@ def test_postmortem_names_the_worst_batches_and_the_nights_lessons(client, fakes
     assert [(r.learning_on, r.first_day, r.last_day, r.days) for r in runs] == [(False, 1, 1, 1), (True, 1, 1, 1)]
     assert runs[1].mean_regret == pm.regret_on
 
+    about = A.LearningAbout.model_validate(client.get("/about").json())
+    assert about.seed == 42 and about.recorded_at is not None  # the note beside the curve (D65)
+
 
 def test_postmortem_still_answers_when_memory_lost_the_lesson(client, fakes):
     mem, _ = fakes
@@ -228,3 +231,8 @@ def test_postmortem_still_answers_when_memory_lost_the_lesson(client, fakes):
     mem.lessons.clear()  # memory was reset since
     [lesson] = client.get("/postmortems/1").json()["lessons"]
     assert lesson["outcome"] == "created" and lesson["situation"] is None and lesson["status"] is None
+
+
+def test_about_before_any_night_has_no_recording_date(client):
+    about = A.LearningAbout.model_validate(client.get("/about").json())
+    assert (about.seed, about.recorded_at) == (42, None)
