@@ -10,6 +10,7 @@ import logging
 from collections import defaultdict
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from dsd_contracts import api as A
 
@@ -83,9 +84,12 @@ async def learn(sim_day: int) -> dict:
         except Exception as e:  # not marked as counted, so a later night tries these offers again
             log.warning(f"offer lessons: could not write the {body.category} lesson ({type(e).__name__})")
             continue
-        async with Session() as s:  # counted once the lesson holds them
-            s.add_all(OfferSeen(deal_id=d, sim_day=sim_day) for d in deal_ids)
-            await s.commit()
+        try:
+            async with Session() as s:  # counted once the lesson holds them
+                s.add_all(OfferSeen(deal_id=d, sim_day=sim_day) for d in deal_ids)
+                await s.commit()
+        except IntegrityError:  # another run (nightly and POST /offers/learn at once) counted them first
+            log.info(f"offer lessons: {body.category} offers already counted by another run")
     if fresh:
         log.info(f"offer lessons day {sim_day}: {len(fresh)} offers, created {created}, merged {merged}")
     return {"offers": len(fresh), "created": created, "merged": merged}

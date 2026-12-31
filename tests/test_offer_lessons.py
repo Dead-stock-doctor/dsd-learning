@@ -70,3 +70,22 @@ def test_storefront_down_leaves_the_night_alone(client, stores, monkeypatch):
 def test_no_offer_lessons_while_learning_is_off(client, stores):
     client.post("/mode", json={"learning": False})
     assert client.post("/offers/learn/3").status_code == 409
+
+
+@pytest.mark.integration
+def test_offers_counted_by_another_run_at_the_same_time_do_not_fail_the_night(client, stores, monkeypatch):
+    """The nightly job and POST /offers/learn can overlap: whichever counts an offer second must not raise."""
+    from app.db import OfferSeen, Session
+    mem, deals = stores
+    deals["offers"] = [offer("a", "taken", 0.1)]
+    real_embed = offer_lessons.embed
+
+    async def other_run_counts_it_first(text):
+        async with Session() as s:
+            s.add(OfferSeen(deal_id="a", sim_day=3))
+            await s.commit()
+        return await real_embed(text)
+
+    monkeypatch.setattr(offer_lessons, "embed", other_run_counts_it_first)
+    got = client.post("/offers/learn/3")
+    assert got.status_code == 200 and len(got.json()["created"]) == 1
