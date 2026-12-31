@@ -8,7 +8,7 @@ from dsd_common.clock import CLOSE_HOUR
 from dsd_contracts import ARMS, Batch, DayContext, OutcomeRecorded, expiry_bucket, situation_text
 from dsd_contracts import api as A
 
-from . import critic, maths
+from . import critic, maths, offer_lessons
 from .clients import inventory, memory, sales, simulator
 from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session
 from .embeddings import embed
@@ -320,6 +320,8 @@ async def run(sim_day: int, learning_on: bool) -> A.NightlyResult:
                          "total_regret": round(total, 2)}
         if learning_on and outcomes:
             summary |= await learn(sim_day, outcomes, regrets, run_id, learning_on)
+        if learning_on and settings.storefront_url:  # D72: what the B2B agent's offers taught; never raises
+            summary["offer_lessons"] = await offer_lessons.learn(sim_day)
         async with Session() as s:  # the curve point appears only once learning is complete
             await s.merge(DailyRegret(sim_day=sim_day, learning_on=learning_on, total_regret=total))
             await s.commit()

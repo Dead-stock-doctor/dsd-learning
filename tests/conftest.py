@@ -41,6 +41,7 @@ def client(migrated, monkeypatch):
     from app.settings import settings
     monkeypatch.setattr(settings, "bus_enabled", False)
     monkeypatch.setattr(settings, "azure_openai_api_key", "")
+    monkeypatch.setattr(settings, "storefront_url", "")  # D72: a test that wants the offers brings storefront
     state.learning_on = True
     with TestClient(app) as c:
         assert c.post("/admin/reset").status_code == 200

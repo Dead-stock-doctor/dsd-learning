@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     simulator_url: str = "http://simulator:8004"
     inventory_url: str = "http://inventory:8002"
     memory_url: str = "http://memory:8005"
+    storefront_url: str = "http://storefront:8011"  # D72: the B2B agent's offers and what became of them; "" = off
     learning_enabled: bool = True
     # The orchestrator's guardrails, same env names: lessons only suggest discounts they would allow.
     # replay_best (default): credit the best allowed replayed arm. sell_through: the brief's alpha += 5 x sold.
