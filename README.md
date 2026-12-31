@@ -1,3 +1,51 @@
+<!-- repo-header -->
+# dsd-learning
+
+Part of Dead Stock Doctor: the whole system, its docs and how to run it are in [dead-stock-doctor/dsd-platform](https://github.com/dead-stock-doctor/dsd-platform).
+
+- **Owner:** Person C, team `@dead-stock-doctor/team-ai`
+- **Port:** 8006
+- **Image:** `ghcr.io/dead-stock-doctor/dsd-learning:<git sha>` (and `:main`)
+
+## Endpoints
+
+- `GET /about`
+- `POST /admin/reset`
+- `GET /curve`
+- `POST /events`
+- `GET /health`
+- `GET /metrics`
+- `GET /mode`
+- `POST /mode`
+- `GET /nightly/{sim_day}`
+- `POST /nightly/{sim_day}`
+- `POST /offers/learn/{sim_day}`
+- `GET /outcomes`
+- `GET /postmortems/{sim_day}`
+- `GET /regret/{sim_day}`
+- `GET /reports/daily`
+- `GET /runs`
+- `POST /whatif/parse`
+
+## Run
+
+```sh
+docker build -t dsd-learning . && docker run --env-file .env -p 8006:8006 dsd-learning
+# or the whole system: see dsd-platform (make clone-all && make up)
+```
+
+## Test
+
+```sh
+uv sync
+uv run ruff check .
+uv run pytest -q
+```
+
+The database tests need Postgres with pgvector: set `DATABASE_URL` and `TEST_DATABASE_URL` to `postgresql+asyncpg://dsd:dsd@localhost:5432/dsd` (CI starts `pgvector/pgvector:pg16`); without them they skip or use SQLite.
+
+<!-- /repo-header -->
+
 # learning
 
 learning-service: the nightly loop that turns regret into lessons and posteriors. Schema `learning`.
