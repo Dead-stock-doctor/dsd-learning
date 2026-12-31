@@ -3,6 +3,14 @@
 
 Part of Dead Stock Doctor: the whole system, its docs and how to run it are in [dead-stock-doctor/dsd-platform](https://github.com/dead-stock-doctor/dsd-platform).
 
+**In short:**
+
+- The nightly learning job: replays each batch at every discount and measures regret.
+- A critic (LLM, or rules without a model) turns the worst cases into lessons in memory.
+- Updates the pricing bandit's posteriors and learns from B2B offer outcomes.
+- Serves the learning curve (`/curve`), post-mortems and daily business reports.
+- Learning can be switched off for experiments (`POST /mode`).
+
 - **Owner:** Person C, team `@dead-stock-doctor/team-ai`
 - **Port:** 8006
 - **Image:** `ghcr.io/dead-stock-doctor/dsd-learning:<git sha>` (and `:main`)
