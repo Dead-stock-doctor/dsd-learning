@@ -64,5 +64,14 @@ class DailyRegret(Base):
     total_regret: Mapped[float] = mapped_column(Float)
 
 
+class OfferSeen(Base):
+    """An agent offer already turned into a lesson (D72), so a later night does not count it again."""
+    __tablename__ = "offer_seen"
+    __table_args__ = {"schema": SCHEMA}
+    deal_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    sim_day: Mapped[int] = mapped_column(Integer)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 engine = create_async_engine(settings.database_url, pool_pre_ping=True)
 Session = async_sessionmaker(engine, expire_on_commit=False)

@@ -10,10 +10,10 @@ from dsd_common.metrics import REGRET, instrument, metrics_response
 from dsd_contracts import Event, OutcomeRecorded, payload_of
 from dsd_contracts import api as A
 
-from . import maths, nightly, reports, whatif
+from . import maths, nightly, offer_lessons, reports, whatif
 from .bus import Consumer
 from .clients import inventory, memory
-from .db import BatchRegret, DailyRegret, NightlyRun, Outcome, Session, engine
+from .db import BatchRegret, DailyRegret, NightlyRun, OfferSeen, Outcome, Session, engine
 from .logging_setup import setup_logging
 from .settings import settings
 
@@ -278,6 +278,14 @@ async def regret(sim_day: int) -> list[dict]:
             for r in rows]
 
 
+@app.post("/offers/learn/{sim_day}", include_in_schema=False)
+async def learn_from_offers(sim_day: int) -> dict:
+    """Demo: tonight's lessons from the B2B agent's offers now, without waiting for the day to close (D72)."""
+    if not state.learning_on or not settings.storefront_url:
+        raise HTTPException(409, "learning is off, or storefront is not configured")
+    return await offer_lessons.learn(sim_day)
+
+
 @app.post("/events", include_in_schema=False)
 async def ingest(ev: Event) -> object:
     """HTTP twin of the bus consumer (dev tools, demo). Not deduplicated."""
@@ -289,7 +297,7 @@ async def reset() -> A.Ack:
     if settings.env != "dev":
         raise HTTPException(403, "reset allowed only when ENV=dev")
     async with Session() as s:
-        for t in (Outcome, BatchRegret, NightlyRun, DailyRegret):
+        for t in (Outcome, BatchRegret, NightlyRun, DailyRegret, OfferSeen):
             await s.execute(delete(t))
         await s.commit()
     return A.Ack()
